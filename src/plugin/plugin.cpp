@@ -66,6 +66,7 @@ struct Dimm {
     bool dirty = false;
     int frames = 0;     // accepted setLedsColors calls (for the log)
     int rejected = 0;
+    ULONGLONG lastSampleMs = 0;
 };
 
 struct State {
@@ -278,7 +279,12 @@ bool SetLedsColors(const char* deviceId, int32_t size, cue_abi::LedColor* colors
             return false;
         const auto* in = reinterpret_cast<const led::InColor*>(colors);
         bool ok = led::Apply(LayoutFor(d->info), in, size, d->colors);
-        if (d->frames < 3 || (!ok && d->rejected < 3)) {   // first few calls only, to keep the log small
+        // First few calls, then one sample every 10 s, to keep the log small.
+        const ULONGLONG now = GetTickCount64();
+        const bool sample = now - d->lastSampleMs >= 10000;
+        if (sample)
+            d->lastSampleMs = now;
+        if (d->frames < 3 || sample || (!ok && d->rejected < 3)) {
             std::string ids;
             char buf[48];
             for (int32_t i = 0; i < size && i < 10 && in; ++i) {
@@ -335,7 +341,7 @@ void Unsubscribe()
 
 void SetMode(int32_t mode)
 {
-    GuardedVoid("setMode", [&] { Log("setMode(%d)", mode); });
+    GuardedVoid("setMode", [&] { Log("setMode(%d)%s", mode, mode == 1 ? " (detached)" : mode == 2 ? " (attached)" : ""); });
 }
 
 void FreeDeviceInfo(cue_abi::DeviceInfo* info)
