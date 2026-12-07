@@ -4,10 +4,12 @@
 // independent so the tests can cover it.
 //
 // For plugin API versions 0x66..0x6A iCUE translates plugin LED ids
-// "(group << 16) | index" (index from 1) through an internal table. Group 3
-// (GPU zones 1..50) is known to work from msi-gpu-for-icue. A DRAM group
-// would be the better fit but has not been identified yet, so the group is
-// a setting (LedGroup in settings.ini).
+// "(group << 16) | index" (index from 1) through a table in
+// iCUEDevicePluginHost.exe. Read from iCUE 5 (Dec 2026):
+//   group 0: keyboard keys (CPLK_*)       group 1: mouse zones 1..10 (CPLM_*)
+//   group 2: motherboard zones 1..100     group 3: GPU zones 1..50 (CPLGPU_*)
+// There is no DRAM group. DIMMs are reported as a motherboard-type device
+// (DeviceType 3) with group 2 LEDs. Both are settings in plugin.ini.
 #pragma once
 
 #include "../common/protocol.h"
@@ -18,7 +20,7 @@
 namespace led {
 
 struct Layout {
-    int32_t group = 3;
+    int32_t group = 2;
     int32_t count = 0;
 };
 

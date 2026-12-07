@@ -30,8 +30,10 @@ Items marked **(guess)** are not verified on real hardware yet.
 - LED ids: for API 0x66–0x6A iCUE translates `(group << 16) | n` through an
   internal table. Group 3 (GPU zones 1..50) is known to work. **A DRAM group
   and DRAM device type have not been identified (guess: they exist, as
-  iCUE shows Corsair DRAM).** Confirmed on hardware (Dec 2026): `DeviceType=3` with LED group 3 gives
-  full lighting layers; type 4 (GPU) only worked under Murals.
+  iCUE shows Corsair DRAM).** Confirmed on hardware (Dec 2026): `DeviceType=3` (motherboard) works
+  outside Murals; type 4 (GPU) only worked under Murals. The id table in
+  iCUEDevicePluginHost.exe has groups 0 keyboard, 1 mouse (10), 2 motherboard
+  (100), 3 GPU (50) and no DRAM group, so 0.1.5 uses group 2 with type 3.
 - Risk: Corsair can change this interface in any iCUE update.
 
 ## 2. Memory side: ENE SMBus controller
