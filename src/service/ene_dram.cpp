@@ -196,7 +196,7 @@ bool Controller::SetColorsDirect(const std::vector<Rgb>& colors, const std::vect
     return true;
 }
 
-int RemapModules(SmbusBus& bus, std::string* log)
+int RemapModules(SmbusBus& bus, std::string* log, bool* incomplete)
 {
     int remapped = 0;
     int idx = -1;
@@ -207,6 +207,7 @@ int RemapModules(SmbusBus& bus, std::string* log)
         SmbusLock lock(bus);
         if (!lock.Held()) {
             if (log) *log += "bus busy, remap stopped; ";
+            if (incomplete) *incomplete = true;
             break;
         }
         if (bus.ReadByte(kDefaultAddress) < 0)
@@ -228,15 +229,15 @@ int RemapModules(SmbusBus& bus, std::string* log)
                 std::snprintf(buf, sizeof(buf), "bus error remapping slot %u, remap stopped; ", slot);
                 *log += buf;
             }
+            if (incomplete) *incomplete = true;
             break;
         }
-        if (bus.ReadByte(target) < 0) {
-            if (log) {
-                std::snprintf(buf, sizeof(buf), "slot %u did not answer at 0x%02X, remap stopped; ", slot, target);
-                *log += buf;
-            }
-            break;
-        }
+        // Every module still at 0x77 hears both writes, but only the one in
+        // this slot moves. Nothing at the target means the slot is empty
+        // (two sticks usually sit in slots 1 and 3): go on with the next
+        // slot and, like OpenRGB, the next address.
+        if (bus.ReadByte(target) < 0)
+            continue;
         ++remapped;
         if (log) {
             std::snprintf(buf, sizeof(buf), "remapped slot %u to 0x%02X; ", slot, target);

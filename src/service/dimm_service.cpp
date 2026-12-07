@@ -24,10 +24,23 @@ void DimmService::Log(const std::string& m) const
 std::string DimmService::Scan()
 {
     std::lock_guard<std::mutex> io(io_);
+    // What the DIMMs known so far were showing, to carry over a rescan.
+    struct Kept {
+        std::string id;
+        std::vector<ene::Rgb> pending;
+        bool driven;
+    };
+    std::vector<Kept> kept;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const Dimm& d : dimms_)
+            kept.push_back({d.info.id, d.pending, d.dirty || d.everWritten || d.lost});
+    }
     ReleaseLocked();   // a rescan must not leave modules in direct mode
     std::vector<Dimm> found;
     std::string report;
     char buf[160];
+    bool incomplete = false;
 
     for (NamedBus& nb : buses_) {
         SmbusBus& bus = *nb.bus;
@@ -35,7 +48,7 @@ std::string DimmService::Scan()
 
         if (options_.allowRemap && options_.enableWrites) {
             std::string log;
-            int n = ene::RemapModules(bus, &log);
+            int n = ene::RemapModules(bus, &log, &incomplete);
             std::snprintf(buf, sizeof(buf), "remap %d module(s) ", n);
             report += buf + log;
         } else if (bus.ReadByte(ene::kDefaultAddress) >= 0) {
@@ -45,15 +58,28 @@ std::string DimmService::Scan()
         for (uint8_t addr : ene::kDramAddresses) {
             if (found.size() >= proto::kMaxDimms)
                 break;
-            if (!ene::Probe(bus, addr))
-                continue;
+            {
+                // A busy bus must not look like an empty address.
+                SmbusLock lock(bus);
+                if (!lock.Held()) {
+                    std::snprintf(buf, sizeof(buf), "0x%02X not checked: bus busy; ", addr);
+                    report += buf;
+                    incomplete = true;
+                    continue;
+                }
+                if (!ene::Probe(bus, addr))
+                    continue;
+            }
             auto ctl = std::make_unique<ene::Controller>(bus, addr);
             std::string why;
             bool ok = ctl->Identify(options_.allowUnknownFirmware, &why);
             std::snprintf(buf, sizeof(buf), "0x%02X %s: %s; ", addr, ok ? "ok" : "skipped", why.c_str());
             report += buf;
-            if (!ok)
+            if (!ok) {
+                if (why.compare(0, 10, "read error") == 0)
+                    incomplete = true;   // an ENE controller is there but did not read
                 continue;
+            }
 
             Dimm d;
             d.info.index = static_cast<uint8_t>(found.size());
@@ -67,6 +93,12 @@ std::string DimmService::Scan()
             d.bus = &bus;
             d.ctl = std::move(ctl);
             d.pending.assign(d.info.ledCount, ene::Rgb{});
+            for (const Kept& k : kept) {
+                if (k.id == d.info.id && k.pending.size() == d.pending.size()) {
+                    d.pending = k.pending;
+                    d.dirty = k.driven;
+                }
+            }
             found.push_back(std::move(d));
         }
         report += "\n";
@@ -74,10 +106,19 @@ std::string DimmService::Scan()
     std::snprintf(buf, sizeof(buf), "%zu DIMM controller(s) usable, writes %s", found.size(),
                   options_.enableWrites ? "ENABLED" : "disabled (dry run)");
     report += buf;
+    if (incomplete)
+        report += "; scan incomplete, will scan again";
 
     std::lock_guard<std::mutex> lock(mutex_);
     dimms_ = std::move(found);
+    scanIncomplete_ = incomplete;
     return report;
+}
+
+bool DimmService::ScanIncomplete() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return scanIncomplete_;
 }
 
 std::vector<proto::DimmInfo> DimmService::Dimms() const

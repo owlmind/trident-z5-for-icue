@@ -18,7 +18,8 @@ public:
     struct Module {
         uint8_t mem[0x10000] = {};
         uint16_t ptr = 0;
-        uint8_t slot = 0xFF;
+        uint8_t slot = 0xFF;       // last value written to 0x80F8
+        uint8_t physSlot = 0xFF;   // DIMM slot it sits in; 0xFF: moves whatever slot is selected
     };
 
     struct Write {
@@ -111,7 +112,7 @@ public:
             if (reg == 0x80F8)
                 m->slot = value;
             if (reg == 0x80F9)
-                Move(addr, static_cast<uint8_t>(value >> 1));
+                Remap(addr, m->slot, static_cast<uint8_t>(value >> 1));
         }
         return 0;
     }
@@ -176,6 +177,26 @@ private:
         return dead.count(w.addr) || (failIf && failIf(writes.back()));
     }
 
+    // All modules at 0x77 hear the remap writes; only the one sitting in
+    // the selected slot takes the new address.
+    void Remap(uint8_t from, uint8_t slot, uint8_t to)
+    {
+        Module& front = modules_[from];
+        if (front.physSlot == 0xFF || front.physSlot == slot) {
+            Move(from, to);
+            return;
+        }
+        if (from != 0x77)
+            return;
+        for (size_t i = 0; i < pendingAt77_.size(); ++i) {
+            if (pendingAt77_[i].physSlot == slot) {
+                modules_[to] = pendingAt77_[i];
+                pendingAt77_.erase(pendingAt77_.begin() + static_cast<std::ptrdiff_t>(i));
+                return;
+            }
+        }
+    }
+
     void Move(uint8_t from, uint8_t to)
     {
         Module m = modules_[from];
@@ -190,9 +211,10 @@ private:
 
 public:
     // Extra modules hidden behind the one at 0x77 (power-on state of a kit).
-    void StackAt77(const char* firmware, uint8_t leds)
+    void StackAt77(const char* firmware, uint8_t leds, uint8_t physSlot = 0xFF)
     {
         Module m;
+        m.physSlot = physSlot;
         std::memcpy(&m.mem[0x1000], firmware, std::min<size_t>(std::strlen(firmware), 15));
         m.mem[0x1C00 + 2] = leds;
         pendingAt77_.push_back(m);

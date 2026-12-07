@@ -570,6 +570,88 @@ TEST(PipeRequestsRunWhileTheBusIsBusy)
     CHECK(ok == 2000);
 }
 
+TEST(RemapSkipsEmptySlots)
+{
+    // Two sticks in the usual slots 1 and 3; slots 0 and 2 are empty.
+    FakeEneBus bus;
+    bus.Add(0x77, "AUDA0-E6K5-0101", 8).physSlot = 1;
+    bus.StackAt77("AUDA0-E6K5-0101", 8, 3);
+    std::string log;
+    bool incomplete = false;
+    CHECK(ene::RemapModules(bus, &log, &incomplete) == 2);
+    CHECK(!incomplete);
+    CHECK(bus.At(0x77) == nullptr);
+    CHECK(bus.At(0x71) != nullptr && bus.At(0x71)->physSlot == 1);
+    CHECK(bus.At(0x73) != nullptr && bus.At(0x73)->physSlot == 3);
+    CHECK(bus.At(0x70) == nullptr && bus.At(0x72) == nullptr);
+}
+
+TEST(ScanWithBusyBusIsIncomplete)
+{
+    ServiceOptions opt;
+    opt.enableWrites = true;
+    auto rig = MakeService([](FakeEneBus& b) {
+        b.Add(0x70, "AUDA0-E6K5-0101", 2);
+        b.Add(0x71, "AUDA0-E6K5-0101", 2);
+    }, opt);
+    rig.bus->lockFails = true;
+    std::string report = rig.svc->Scan();
+    CHECK(rig.svc->Dimms().empty());
+    CHECK(rig.svc->ScanIncomplete());
+    CHECK(report.find("bus busy") != std::string::npos);
+
+    rig.bus->lockFails = false;
+    rig.svc->Scan();
+    CHECK(rig.svc->Dimms().size() == 2);
+    CHECK(!rig.svc->ScanIncomplete());
+}
+
+TEST(ScanWithUnreadableControllerIsIncomplete)
+{
+    ServiceOptions opt;
+    opt.enableWrites = true;
+    auto rig = MakeService([](FakeEneBus& b) {
+        b.Add(0x70, "AUDA0-E6K5-0101", 2);
+        b.Add(0x71, "AUDA0-E6K5-0101", 2);
+    }, opt);
+    // 0x71 answers the probe but its register-pointer writes fail.
+    rig.bus->failIf = [](const FakeEneBus::Write& w) { return w.addr == 0x71; };
+    rig.svc->Scan();
+    CHECK(rig.svc->Dimms().size() == 1);
+    CHECK(rig.svc->ScanIncomplete());
+}
+
+TEST(RescanKeepsFrameOfDrivenDimm)
+{
+    ServiceOptions opt;
+    opt.enableWrites = true;
+    auto rig = MakeService([](FakeEneBus& b) { b.Add(0x70, "AUDA0-E6K5-0101", 2); }, opt);
+    rig.svc->Scan();
+    rig.svc->Handle(Req(proto::Type::SetColors, proto::EncodeSetColors(0, {{9, 8, 7}, {6, 5, 4}})));
+    rig.svc->Flush();
+    auto* m = rig.bus->At(0x70);
+    CHECK(m->mem[0x8020] == 1);
+
+    rig.svc->Scan();               // releases the module...
+    CHECK(m->mem[0x8020] == 0);
+    std::memset(&m->mem[0x8100], 0, 6);
+    rig.svc->Flush();              // ...and the kept frame goes out again
+    CHECK(m->mem[0x8020] == 1);
+    CHECK(m->mem[0x8100] == 9 && m->mem[0x8101] == 7 && m->mem[0x8102] == 8);
+    CHECK(m->mem[0x8103] == 6 && m->mem[0x8104] == 4 && m->mem[0x8105] == 5);
+}
+
+TEST(RescanLeavesUndrivenDimmAlone)
+{
+    ServiceOptions opt;
+    opt.enableWrites = true;
+    auto rig = MakeService([](FakeEneBus& b) { b.Add(0x70, "AUDA0-E6K5-0101", 2); }, opt);
+    rig.svc->Scan();
+    rig.svc->Scan();
+    rig.svc->Flush();
+    CHECK(rig.bus->LightingWrites() == 0);
+}
+
 TEST(RemapStopsOnBusError)
 {
     FakeEneBus bus;

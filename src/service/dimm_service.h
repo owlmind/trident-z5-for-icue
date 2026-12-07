@@ -40,8 +40,14 @@ public:
     ~DimmService();
 
     // Finds controllers (releasing any found before). Returns a human
-    // readable report for the log.
+    // readable report for the log. A DIMM found again keeps its pending
+    // frame, which is written again if it was being driven.
     std::string Scan();
+
+    // The last Scan() may have missed DIMMs: the bus was busy (another
+    // program held the SMBus mutex) or a controller answered the probe but
+    // could not be read. Worth scanning again later.
+    bool ScanIncomplete() const;
 
     // Handles one decoded request and returns the reply. Never waits for
     // bus I/O, except Release.
@@ -97,5 +103,6 @@ private:
     std::mutex io_;
     mutable std::mutex mutex_;
     std::vector<Dimm> dimms_;
+    bool scanIncomplete_ = false;       // guarded by mutex_
     std::function<void(const std::string&)> log_;
 };
