@@ -4,7 +4,9 @@ Control the RGB lighting of **G.SKILL Trident Z5 RGB** (DDR5) memory from
 **CORSAIR iCUE 5**, as regular iCUE devices (effects, Lighting Link,
 Murals), without G.SKILL's software or OpenRGB running.
 
-> **Status: first version, not yet run on real hardware.** Unofficial; not
+> **Status: 0.1.7, tested on one PC** (2× Trident Z5 RGB, AMD board with
+> PIIX4 SMBus, iCUE 5): lighting layers, per-LED and per-stick control,
+> Murals. Unofficial; not
 > affiliated with Corsair or G.SKILL. It uses an undocumented iCUE
 > interface and writes to the memory modules' RGB controller over SMBus.
 > Read [docs/research.md](docs/research.md) section 3 (Safety) first.
@@ -88,10 +90,12 @@ scripts/package.sh build-win   # -> dist/TridentZ5ForIcue-<version>.zip
 | `src/common/protocol.*` | Pipe protocol |
 | `tests/` | Hardware-free tests with a simulated ENE bus |
 
-## Open questions (need real hardware)
+## Tested so far
 
-1. ENE firmware string and LED count of Trident Z5 RGB (from `--scan`).
-2. Whether the modules are already at separate addresses or all at 0x77.
-3. ~~iCUE `DeviceType` for memory~~: 3 confirmed on hardware (lighting layers, off works).
+- Trident Z5 RGB reports ENE firmware `AUDA0-E6K5-0101`, 8 LEDs per stick.
+- iCUE layout that works best: keyboard type (`DeviceType=1`) with custom-key
+  LED ids from 267, 12 ids per stick (see `dist/plugin.example.ini`).
+- Not tested yet: Intel boards, 4 sticks, sticks still at address 0x77
+  (needs `AllowRemap=1`).
 
 License: GPL-2.0-or-later. See [THIRD_PARTY.md](THIRD_PARTY.md).
