@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-#define TZ5_VERSION_STRING "0.1.1"
-#define TZ5_VERSION_NUMBER 0x000101u   // major << 16 | minor << 8 | patch
+#define TZ5_VERSION_STRING "0.1.2"
+#define TZ5_VERSION_NUMBER 0x000102u   // major << 16 | minor << 8 | patch

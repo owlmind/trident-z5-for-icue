@@ -66,6 +66,7 @@ std::unique_ptr<DimmService> CreateService(const ServiceOptions& options)
     std::vector<NamedBus> buses = pawnio::OpenDramBuses(&log);
     Log("PawnIO: %s", log.c_str());
     auto svc = std::make_unique<DimmService>(std::move(buses), options);
+    svc->SetLogger([](const std::string& m) { Log("%s", m.c_str()); });
     Log("scan:\n%s", svc->Scan().c_str());
     return svc;
 }

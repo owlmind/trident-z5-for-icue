@@ -10,6 +10,7 @@
 #include "../common/smbus.h"
 #include "ene_dram.h"
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -46,6 +47,7 @@ public:
     void ReleaseAll();
 
     std::vector<proto::DimmInfo> Dimms() const;
+    void SetLogger(std::function<void(const std::string&)> log) { log_ = std::move(log); }
     bool WritesEnabled() const { return options_.enableWrites; }
 
 private:
@@ -63,4 +65,5 @@ private:
     ServiceOptions options_;
     mutable std::mutex mutex_;
     std::vector<Dimm> dimms_;
+    std::function<void(const std::string&)> log_;
 };

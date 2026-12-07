@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <condition_variable>
 #include <mutex>
 #include <string>
@@ -63,6 +64,8 @@ struct Dimm {
     proto::DimmInfo info;
     std::vector<proto::Color> colors;
     bool dirty = false;
+    int frames = 0;     // accepted setLedsColors calls (for the log)
+    int rejected = 0;
 };
 
 struct State {
@@ -247,6 +250,8 @@ cue_abi::DeviceInfo* GetDeviceInfo(const char* deviceId)
         if (!d)
             return static_cast<cue_abi::DeviceInfo*>(nullptr);
         device::Params p{d->info.name, d->info.id, GetSettings().deviceType, LayoutFor(d->info), PluginDir()};
+        Log("getDeviceInfo(%s): type %d, %d LED(s), ids 0x%X..0x%X", deviceId, p.deviceType, p.layout.count,
+            led::IdFor(p.layout, 0), led::IdFor(p.layout, p.layout.count - 1));
         return device::BuildDeviceInfo(p);
     });
 }
@@ -256,6 +261,7 @@ cue_abi::DeviceView* GetDeviceView(const char* deviceId, int32_t index)
     return Guarded("getDeviceView", static_cast<cue_abi::DeviceView*>(nullptr), [&] {
         std::lock_guard<std::mutex> lock(g.mutex);
         Dimm* d = Find(deviceId);
+        Log("getDeviceView(%s, %d)", deviceId ? deviceId : "null", index);
         if (!d || index != 0)
             return static_cast<cue_abi::DeviceView*>(nullptr);
         device::Params p{d->info.name, d->info.id, GetSettings().deviceType, LayoutFor(d->info), PluginDir()};
@@ -270,7 +276,19 @@ bool SetLedsColors(const char* deviceId, int32_t size, cue_abi::LedColor* colors
         Dimm* d = Find(deviceId);
         if (!d)
             return false;
-        if (!led::Apply(LayoutFor(d->info), reinterpret_cast<const led::InColor*>(colors), size, d->colors))
+        const auto* in = reinterpret_cast<const led::InColor*>(colors);
+        bool ok = led::Apply(LayoutFor(d->info), in, size, d->colors);
+        if (d->frames < 3 || (!ok && d->rejected < 3)) {   // first few calls only, to keep the log small
+            std::string ids;
+            char buf[48];
+            for (int32_t i = 0; i < size && i < 10 && in; ++i) {
+                std::snprintf(buf, sizeof(buf), " 0x%X=%d,%d,%d", in[i].ledId, in[i].r, in[i].g, in[i].b);
+                ids += buf;
+            }
+            Log("setLedsColors(%s, %d):%s%s", deviceId, size, ids.c_str(), ok ? "" : "  -> no LED id of ours");
+        }
+        ++(ok ? d->frames : d->rejected);
+        if (!ok)
             return false;
         d->dirty = true;
         g.wake.notify_all();

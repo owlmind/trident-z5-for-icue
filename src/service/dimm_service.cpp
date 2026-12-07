@@ -143,6 +143,8 @@ void DimmService::Flush()
         if (!d.ctl->IsDirect())
             d.ctl->SetDirect(true);
         d.ctl->SetColorsDirect(d.pending);
+        if (!d.everWritten && log_)
+            log_("first colour write to " + d.info.id);
         d.written = d.pending;
         d.everWritten = true;
     }
