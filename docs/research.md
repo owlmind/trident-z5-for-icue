@@ -73,8 +73,12 @@ Items marked **(guess)** are not verified on real hardware yet.
 - Mitigations in this code: lighting writes are **off by default**; no
   remap unless `AllowRemap=1`; unknown ENE firmware is rejected; the
   controller's "save to flash" is never used; only the SMBus addresses of
-  ENE DRAM controllers are touched (never SPD 0x50–0x57); every transaction
-  holds the shared SMBus mutex; unchanged frames are not rewritten.
+  ENE DRAM controllers are touched (0x30–0x37, the DDR5 PMIC range
+  0x48–0x4F and SPD 0x50–0x57 are blocked in the driver; OpenRGB's 0x4F is
+  dropped for that reason); the shared SMBus mutex is held from each
+  register-pointer write to the data access it selects, and a failed pointer
+  write sends no data; a stick that keeps failing gets no more writes until
+  it answers a read-only probe again; only LEDs that changed are rewritten.
 - Remaining risk: even a read needs a register-pointer write to the ENE
   controller. Having a way to recover (CMOS clear, a second RAM kit) before
   the first test is sensible.

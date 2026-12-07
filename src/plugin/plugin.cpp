@@ -177,7 +177,13 @@ void WorkerMain()
         // 1. Connect to tz5svc and learn the DIMMs.
         std::string why;
         std::vector<proto::DimmInfo> list;
-        if (!client.Connect(&why) || !client.ListDimms(list)) {
+        bool ok = client.Connect(&why) && client.ListDimms(list);
+        if (ok && list.empty()) {
+            // The service scans again for a while after starting; ask later.
+            ok = false;
+            why = "service found no Trident Z5 DIMMs (yet); see %ProgramData%\\TridentZ5ForIcue\\service.log";
+        }
+        if (!ok) {
             if (why.empty())
                 why = "ListDimms failed";
             if (why != lastWhy)
@@ -193,6 +199,9 @@ void WorkerMain()
         retryMs = 2000;
         lastWhy.clear();
         Log("tz5svc: %zu DIMM(s), writes %s", list.size(), client.WritesEnabled() ? "enabled" : "DISABLED (dry run)");
+        if (client.ServiceVersion() != TZ5_VERSION_NUMBER)
+            Log("tz5svc version 0x%06X differs from the plugin's 0x%06X; reinstall both from one package",
+                static_cast<unsigned>(client.ServiceVersion()), static_cast<unsigned>(TZ5_VERSION_NUMBER));
 
         std::vector<std::string> ids;
         {

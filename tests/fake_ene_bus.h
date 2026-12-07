@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -23,6 +25,7 @@ public:
         uint8_t addr;
         uint8_t command;
         std::vector<uint8_t> data;
+        int epoch = 0;   // which Lock() hold it happened in; 0 = not locked
     };
 
     // Adds a module at `addr` with the given firmware string and LED count.
@@ -45,9 +48,31 @@ public:
 
     std::vector<Write> writes;
     int blockResult = 0;   // set to -1 to force the byte-write fallback
+    // Return true to make a write fail (it is still recorded).
+    std::function<bool(const Write&)> failIf;
+    std::set<uint8_t> dead;   // addresses that stopped answering
+    bool lockFails = false;   // Lock() reports the bus as busy
+    int readsOutsidePointerLock = 0;   // 0x81 reads not in the Lock() of their pointer write
+
+    bool Lock() override
+    {
+        if (lockFails)
+            return false;
+        if (depth_++ == 0)
+            epoch_ = ++epochs_;
+        return true;
+    }
+
+    void Unlock() override
+    {
+        if (--depth_ == 0)
+            epoch_ = 0;
+    }
 
     int ReadByte(uint8_t addr) override
     {
+        if (dead.count(addr))
+            return -1;
         if (At(addr))
             return 0;
         for (uint8_t o : others_)
@@ -59,18 +84,24 @@ public:
     int ReadByteData(uint8_t addr, uint8_t command) override
     {
         Module* m = At(addr);
+        if (dead.count(addr))
+            return -1;
         if (!m)
             return ReadByte(addr) < 0 ? -1 : 0xFF;
         if (command >= 0xA0 && command < 0xB0)
             return command - 0xA0;
-        if (command == 0x81)
+        if (command == 0x81) {
+            if (epoch_ == 0 || epoch_ != pointerEpoch_[addr])
+                ++readsOutsidePointerLock;
             return m->mem[m->ptr++];
+        }
         return 0;
     }
 
     int WriteByteData(uint8_t addr, uint8_t command, uint8_t value) override
     {
-        writes.push_back({addr, command, {value}});
+        if (Record({addr, command, {value}}))
+            return -1;
         Module* m = At(addr);
         if (!m)
             return -1;
@@ -87,18 +118,22 @@ public:
 
     int WriteWordData(uint8_t addr, uint8_t command, uint16_t value) override
     {
-        writes.push_back({addr, command, {static_cast<uint8_t>(value), static_cast<uint8_t>(value >> 8)}});
+        if (Record({addr, command, {static_cast<uint8_t>(value), static_cast<uint8_t>(value >> 8)}}))
+            return -1;
         Module* m = At(addr);
         if (!m)
             return -1;
-        if (command == 0x00)
+        if (command == 0x00) {
             m->ptr = static_cast<uint16_t>(((value & 0xFF) << 8) | (value >> 8));
+            pointerEpoch_[addr] = epoch_;
+        }
         return 0;
     }
 
     int WriteBlockData(uint8_t addr, uint8_t command, uint8_t len, const uint8_t* data) override
     {
-        writes.push_back({addr, command, std::vector<uint8_t>(data, data + len)});
+        if (Record({addr, command, std::vector<uint8_t>(data, data + len)}))
+            return -1;
         if (blockResult < 0)
             return blockResult;
         Module* m = At(addr);
@@ -121,7 +156,26 @@ public:
         return n;
     }
 
+    // Writes that set the ENE register pointer to `reg`.
+    size_t PointerWritesTo(uint8_t addr, uint16_t reg) const
+    {
+        size_t n = 0;
+        for (const Write& w : writes)
+            if (w.addr == addr && w.command == 0x00 && w.data.size() == 2 &&
+                static_cast<uint16_t>(w.data[0] << 8 | w.data[1]) == reg)
+                ++n;
+        return n;
+    }
+
 private:
+    // Records a write; true if it should fail.
+    bool Record(Write w)
+    {
+        w.epoch = epoch_;
+        writes.push_back(w);
+        return dead.count(w.addr) || (failIf && failIf(writes.back()));
+    }
+
     void Move(uint8_t from, uint8_t to)
     {
         Module m = modules_[from];
@@ -148,4 +202,8 @@ private:
     std::map<uint8_t, Module> modules_;
     std::vector<uint8_t> others_;
     std::vector<Module> pendingAt77_;
+    std::map<uint8_t, int> pointerEpoch_;
+    int depth_ = 0;
+    int epoch_ = 0;
+    int epochs_ = 0;
 };

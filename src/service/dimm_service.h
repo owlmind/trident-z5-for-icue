@@ -30,13 +30,21 @@ struct NamedBus {
 
 class DimmService {
 public:
+    // A DIMM whose colour writes fail this many frames in a row is treated
+    // as gone: writes to it pause, and it is probed (reads only) again
+    // every kRetryFlushes calls of Flush().
+    static constexpr int kMaxFailures = 5;
+    static constexpr int kRetryFlushes = 150;   // ~5 s at FrameMs=33
+
     DimmService(std::vector<NamedBus> buses, ServiceOptions options);
     ~DimmService();
 
-    // Finds controllers. Returns a human readable report for the log.
+    // Finds controllers (releasing any found before). Returns a human
+    // readable report for the log.
     std::string Scan();
 
-    // Handles one decoded request and returns the reply.
+    // Handles one decoded request and returns the reply. Never waits for
+    // bus I/O, except Release.
     proto::Message Handle(const proto::Message& request);
 
     // Writes colours submitted since the last call (latest frame wins).
@@ -46,23 +54,47 @@ public:
     // Puts every DIMM back on its own effect (client gone, service stopping).
     void ReleaseAll();
 
+    // After sleep or hibernate the modules may have lost their volatile
+    // state (direct mode, and the address remap). Remaps again if that is
+    // allowed and makes the next Flush() switch direct mode on again and
+    // rewrite the last frame. Returns a report for the log.
+    std::string Resync();
+
     std::vector<proto::DimmInfo> Dimms() const;
     void SetLogger(std::function<void(const std::string&)> log) { log_ = std::move(log); }
     bool WritesEnabled() const { return options_.enableWrites; }
 
 private:
     struct Dimm {
-        proto::DimmInfo info;
+        proto::DimmInfo info;           // fixed after Scan
+
+        // Guarded by mutex_ (the pipe side).
+        std::vector<ene::Rgb> pending;
+        bool dirty = false;
+
+        // Guarded by io_ (the bus side).
         SmbusBus* bus = nullptr;
         std::unique_ptr<ene::Controller> ctl;
-        std::vector<ene::Rgb> pending;
-        std::vector<ene::Rgb> written;
-        bool dirty = false;
+        std::vector<ene::Rgb> written;  // last frame that reached the module
         bool everWritten = false;
+        int failures = 0;               // failed frames in a row
+        bool lost = false;              // writes paused until it answers again
+        int retryIn = 0;                // Flush() calls until the next probe
     };
+
+    void ReleaseLocked();               // io_ held
+    void WriteFrame(Dimm& d);           // io_ held
+    void RetryLost(Dimm& d);            // io_ held
+    void SetDirty(Dimm& d);
+    void Log(const std::string& m) const;
 
     std::vector<NamedBus> buses_;
     ServiceOptions options_;
+    // Lock order: io_ before mutex_. io_ serialises all bus I/O and guards
+    // the bus-side fields and the dimms_ list itself (only Scan changes the
+    // list, holding both). mutex_ guards the pipe-side fields, so requests
+    // from the plugin never wait for a slow or stuck bus.
+    std::mutex io_;
     mutable std::mutex mutex_;
     std::vector<Dimm> dimms_;
     std::function<void(const std::string&)> log_;

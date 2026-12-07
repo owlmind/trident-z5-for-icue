@@ -4,6 +4,8 @@
 // (GPL-2.0-or-later) and the PawnIO.Modules sources.
 #include "smbus_pawnio.h"
 
+#include "../common/winutil.h"
+
 #include <windows.h>
 
 #include <cstdio>
@@ -17,6 +19,11 @@ namespace {
 // HWiNFO, SignalRGB, ...). iCUE itself talks to Corsair DRAM over the same
 // bus, so skipping it would interleave transactions.
 constexpr const char* kSmbusMutex = "Global\\Access_SMBUS.HTP.Method";
+
+// How long to wait for that mutex. Other programs hold it for single
+// transactions; if one hangs while holding it, our transaction fails
+// instead of the service (and the iCUE plugin waiting on it) hanging too.
+constexpr DWORD kSmbusMutexTimeoutMs = 500;
 
 using PawnOpen = HRESULT(WINAPI*)(PHANDLE);
 using PawnLoad = HRESULT(WINAPI*)(HANDLE, const UCHAR*, SIZE_T);
@@ -76,7 +83,9 @@ static_assert(sizeof(SmbusData) == 34, "i2c_smbus_data layout");
 
 class PawnBus : public SmbusBus {
 public:
-    PawnBus(HANDLE handle, std::string name) : handle_(handle), name_(std::move(name))
+    // piix4Port >= 0: AMD FCH SMBus; select that port for our transactions.
+    PawnBus(HANDLE handle, std::string name, int piix4Port = -1)
+        : handle_(handle), name_(std::move(name)), port_(piix4Port)
     {
         mutex_ = CreateMutexA(nullptr, FALSE, kSmbusMutex);
     }
@@ -86,6 +95,35 @@ public:
         if (mutex_)
             CloseHandle(mutex_);
         GetLib().close(handle_);
+    }
+
+    // The Windows mutex is recursive for its owner thread, so Lock() nests
+    // with the per-transaction lock in Xfer(). depth_ is only touched while
+    // the mutex is held.
+    bool Lock() override
+    {
+        if (mutex_) {
+            DWORD w = WaitForSingleObject(mutex_, kSmbusMutexTimeoutMs);   // WAIT_ABANDONED also grants ownership
+            if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) {
+                if (!warnedBusy_) {
+                    winutil::Log("%s: SMBus mutex busy for %lu ms, transaction skipped (another program holds it)",
+                                 name_.c_str(), static_cast<unsigned long>(kSmbusMutexTimeoutMs));
+                    warnedBusy_ = true;
+                }
+                return false;
+            }
+        }
+        if (depth_++ == 0)
+            SelectPort();
+        return true;
+    }
+
+    void Unlock() override
+    {
+        if (--depth_ == 0)
+            RestorePort();
+        if (mutex_)
+            ReleaseMutex(mutex_);
     }
 
     int ReadByte(uint8_t addr) override
@@ -134,11 +172,10 @@ private:
         ULONG64 out[5] = {};
         SIZE_T returned = 0;
 
-        if (mutex_)
-            WaitForSingleObject(mutex_, INFINITE);   // WAIT_ABANDONED also grants ownership
+        if (!Lock())
+            return -1;
         HRESULT hr = GetLib().execute(handle_, "ioctl_smbus_xfer", in, 9, out, 5, &returned);
-        if (mutex_)
-            ReleaseMutex(mutex_);
+        Unlock();
 
         if (FAILED(hr))
             return -1;
@@ -146,9 +183,49 @@ private:
         return 0;
     }
 
+    // The FCH port select is one register shared by everybody on the PC.
+    // Other software is expected to leave it on port 0, but if one did not,
+    // our DIMM transactions would go to another bus: select our port for
+    // as long as we hold the mutex and put the previous one back after.
+    void SelectPort()
+    {
+        if (port_ < 0)
+            return;
+        ULONG64 port = static_cast<ULONG64>(port_);
+        ULONG64 old = 0;
+        SIZE_T returned = 0;
+        if (FAILED(GetLib().execute(handle_, "ioctl_piix4_port_sel", &port, 1, &old, 1, &returned)))
+            return;
+        if (static_cast<int>(old) != port_) {
+            savedPort_ = static_cast<int>(old);
+            if (!warnedPort_) {
+                winutil::Log("%s: FCH SMBus was left on port %d by other software; using port %d for our "
+                             "transactions and restoring it after each",
+                             name_.c_str(), savedPort_, port_);
+                warnedPort_ = true;
+            }
+        }
+    }
+
+    void RestorePort()
+    {
+        if (savedPort_ < 0)
+            return;
+        ULONG64 port = static_cast<ULONG64>(savedPort_);
+        ULONG64 old = 0;
+        SIZE_T returned = 0;
+        GetLib().execute(handle_, "ioctl_piix4_port_sel", &port, 1, &old, 1, &returned);
+        savedPort_ = -1;
+    }
+
     HANDLE handle_;
     HANDLE mutex_ = nullptr;
     std::string name_;
+    int port_ = -1;
+    int savedPort_ = -1;
+    int depth_ = 0;
+    bool warnedBusy_ = false;
+    bool warnedPort_ = false;
 };
 
 // Loads `module` into a new PawnIO executor. Returns nullptr and logs why on
@@ -208,22 +285,23 @@ std::vector<NamedBus> OpenDramBuses(std::string* log)
         buses.push_back({"i801", std::make_unique<PawnBus>(h, "PawnIO i801")});
 
     if (HANDLE h = Start(L"SmbusPIIX4.bin", log)) {
-        // DRAM sits on port 0 of AMD's FCH SMBus.
-        ULONG64 port = 0;
+        // DRAM sits on port 0 of AMD's FCH SMBus. PawnBus selects it around
+        // each of its transactions; here only check that port selection
+        // works, by reading the current port (-1 = no change).
+        ULONG64 port = static_cast<ULONG64>(-1);
         ULONG64 out = 0;
         SIZE_T returned = 0;
         HANDLE m = CreateMutexA(nullptr, FALSE, kSmbusMutex);
-        if (m)
-            WaitForSingleObject(m, INFINITE);
+        DWORD w = m ? WaitForSingleObject(m, kSmbusMutexTimeoutMs) : WAIT_FAILED;
         HRESULT hr = lib.execute(h, "ioctl_piix4_port_sel", &port, 1, &out, 1, &returned);
-        if (m) {
+        if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED)
             ReleaseMutex(m);
+        if (m)
             CloseHandle(m);
-        }
         if (SUCCEEDED(hr)) {
-            buses.push_back({"piix4_0", std::make_unique<PawnBus>(h, "PawnIO PIIX4 port 0")});
+            buses.push_back({"piix4_0", std::make_unique<PawnBus>(h, "PawnIO PIIX4 port 0", 0)});
         } else {
-            *log += "SmbusPIIX4.bin: selecting port 0 failed\n";
+            *log += "SmbusPIIX4.bin: port selection not supported\n";
             lib.close(h);
         }
     }
