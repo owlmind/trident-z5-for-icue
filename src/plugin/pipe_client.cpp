@@ -4,27 +4,36 @@
 #include <windows.h>
 
 #include <cstdio>
-#include <cwchar>
-
-#define TZ5_SERVICE_EXE_HINT "%ProgramFiles%\\TridentZ5ForIcue\\tz5svc.exe"
 
 namespace {
 
-bool ServerIsTz5svc(HANDLE pipe)
+// The real server is a Windows service, and services run in session 0.
+// Programs started by a user run in session 1 or higher, so a user-level
+// program that grabbed the pipe name first is rejected. (0.1.0 compared the
+// server's image path instead, but a standard user may not open a
+// LocalSystem process, so that check always failed.)
+bool ServerIsService(HANDLE pipe, std::string* why)
 {
-    ULONG pid = 0;
-    if (!GetNamedPipeServerProcessId(pipe, &pid))
+    ULONG session = 0xFFFFFFFF;
+    if (!GetNamedPipeServerSessionId(pipe, &session)) {
+        if (why) {
+            char buf[80];
+            std::snprintf(buf, sizeof(buf), "cannot query pipe server session (error %lu)",
+                          static_cast<unsigned long>(GetLastError()));
+            *why = buf;
+        }
         return false;
-    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!proc)
+    }
+    if (session != 0) {
+        if (why) {
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "pipe server runs in session %lu, not as a service; ignoring it",
+                          static_cast<unsigned long>(session));
+            *why = buf;
+        }
         return false;
-    wchar_t image[MAX_PATH] = {};
-    DWORD len = MAX_PATH;
-    BOOL ok = QueryFullProcessImageNameW(proc, 0, image, &len);
-    CloseHandle(proc);
-    wchar_t expected[MAX_PATH] = {};
-    DWORD n = ExpandEnvironmentStringsW(L"%ProgramFiles%\\TridentZ5ForIcue\\tz5svc.exe", expected, MAX_PATH);
-    return ok && n > 0 && n <= MAX_PATH && _wcsicmp(image, expected) == 0;
+    }
+    return true;
 }
 
 } // namespace
@@ -54,11 +63,10 @@ bool PipeClient::Connect(std::string* why)
     DWORD mode = PIPE_READMODE_MESSAGE;
     SetNamedPipeHandleState(h, &mode, nullptr, nullptr);
 
-    // Make sure the server is the installed tz5svc.exe (in an admin-only
-    // folder), not some program that grabbed the pipe name first.
-    if (!ServerIsTz5svc(h)) {
+    // Make sure the server is a service, not some program that grabbed the
+    // pipe name first.
+    if (!ServerIsService(h, why)) {
         CloseHandle(h);
-        if (why) *why = "pipe server is not " TZ5_SERVICE_EXE_HINT;
         return false;
     }
     pipe_ = h;

@@ -34,7 +34,7 @@ foreach ($f in 'tz5svc.exe', 'TridentZ5ForIcue.dll', 'images\dimm\device_view.pn
     if (-not (Test-Path (Join-Path $Src $f))) { Fail "missing $f in $Src" }
 }
 $modules = @('SmbusI801.bin', 'SmbusPIIX4.bin') | Where-Object { Test-Path (Join-Path $Src $_) }
-if (-not $modules) { Fail 'copy SmbusI801.bin and/or SmbusPIIX4.bin from the PawnIO.Modules release next to this script.' }
+if (-not $modules) { Fail 'copy SmbusPIIX4.bin (AMD) and/or SmbusI801.bin (Intel) next to this script. Get them from https://github.com/namazso/PawnIO.Modules/releases or from the OpenRGB 1.0 Windows folder.' }
 
 # --- stop what uses the files --------------------------------------------
 Write-Host 'Stopping iCUE and the service...'
