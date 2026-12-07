@@ -76,7 +76,10 @@ cmake -B build && cmake --build build && ./build/tz5_tests
 cmake -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake && cmake --build build-win
 scripts/package.sh build-win   # -> dist/TridentZ5ForIcue-<version>.zip
 ```
-`tools/make_images.py` redraws the device pictures.
+`tools/make_images.py` redraws the device pictures. GitHub Actions
+(`.github/workflows/ci.yml`) runs the tests with sanitizers, the MinGW
+cross-compile and the MSVC build on every push and pull request; none of it
+touches real hardware.
 
 ## Layout
 

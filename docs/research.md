@@ -53,9 +53,9 @@ Items marked **(guess)** are not verified on real hardware yet.
   colours at 0x8000 (v1) or 0x8100 (v2), stored R,B,G.
 - Unmapped modules all sit at 0x77; OpenRGB "remaps" them one by one to
   0x70–0x76 etc. through registers 0x80F8/0x80F9 on every scan.
-- **Which firmware string Trident Z5 RGB reports (guess: `AUDA0-E6K5-0101`
-  or `DIMM_LED-0103`) and how many LEDs (guess: 8) is not confirmed.**
-  The first `tz5svc --scan` on Anton's PC answers both.
+- Confirmed on hardware (Dec 2026): Trident Z5 RGB reports ENE firmware
+  `AUDA0-E6K5-0101` (the v2 register set, colours at 0x8100) and 8 LEDs
+  per stick.
 - SMBus access on Windows needs a kernel driver. OpenRGB 1.0 switched to
   **PawnIO** (signed driver, signed SMBus modules for Intel i801 and AMD
   PIIX4). Opening it needs administrator rights.

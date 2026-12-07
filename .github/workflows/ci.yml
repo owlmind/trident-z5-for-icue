@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Hardware-free checks: the portable core's tests (with sanitizers), the
+# MinGW cross-compile used for quick checks from Linux, and the MSVC release
+# build. Nothing here talks to SMBus or iCUE.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-tests:
+    name: Tests (Linux, ASan + UBSan)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure
+        run: >
+          cmake -B build -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_FLAGS="-Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
+      - name: Build
+        run: cmake --build build -j
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  mingw-cross:
+    name: Windows cross-compile (MinGW)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install MinGW-w64
+        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix zip
+      - name: Configure
+        run: cmake -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DCMAKE_CXX_FLAGS="-Werror"
+      - name: Build
+        run: cmake --build build-win -j
+      - name: Package
+        run: scripts/package.sh build-win
+
+  windows-msvc:
+    name: Windows build (MSVC)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure
+        run: cmake -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Upload binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: TridentZ5ForIcue-msvc-${{ github.sha }}
+          path: |
+            build/Release/tz5svc.exe
+            build/Release/TridentZ5ForIcue.dll
+          if-no-files-found: error

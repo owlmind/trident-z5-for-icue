@@ -29,10 +29,9 @@ enum class Mode : int32_t { Invalid = 0, Detached = 1, Attached = 2 };
 
 // LED ids. For plugin API versions 0x66..0x6A, iCUEDevicePluginHost maps the
 // ids a plugin reports through a QHash to UniversalKey ids. Ids are
-// (group << 16) | index. Group 3, index 1..50 maps to
-// UniversalKey "Led_PluginGpuZoneZone1".."Zone50". The older CUE SDK ids
-// (CLGPU_Zone1 = 1462) are rejected with "Invalid key provided".
-constexpr int32_t kLedGpuZone1 = 0x30001;
+// (group << 16) | index; see plugin/led_mapping.h for the groups and the
+// layout this plugin uses. The older CUE SDK ids (CLGPU_Zone1 = 1462) are
+// rejected with "Invalid key provided".
 
 struct Image {
     char* path;   // relative to the plugin's folder

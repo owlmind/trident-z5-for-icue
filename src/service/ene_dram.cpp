@@ -31,9 +31,8 @@ int MaxLeds(Generation gen)
 Generation GenerationFor(const std::string& firmware)
 {
     // DRAM controllers known to OpenRGB. DIMM_LED-0102 is the original
-    // Trident Z RGB, AUDA0-E6K5-0101 the second-generation DRAM controller.
-    // Which string Trident Z5 RGB reports is not confirmed yet: the first
-    // run of `tz5svc --scan` on real hardware answers that.
+    // Trident Z RGB, AUDA0-E6K5-0101 the second-generation DRAM controller,
+    // which Trident Z5 RGB reports (confirmed on hardware, 8 LEDs).
     if (firmware == "DIMM_LED-0102" || firmware == "DIMM_LED-0103")
         return Generation::V1;
     if (firmware == "AUDA0-E6K5-0101")
