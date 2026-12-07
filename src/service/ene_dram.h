@@ -116,8 +116,9 @@ private:
 
 // Moves every module still sitting at 0x77 to its own address, like OpenRGB
 // does on each scan. Writes to the ENE controllers (volatile, not SPD).
-// Stops at the first bus error or module that does not move. Returns the
+// Tries slots 0..7 in turn; an empty slot is skipped. Stops at the first bus
+// error or when the bus is busy, and then sets *incomplete. Returns the
 // number of modules remapped. Only call with explicit opt-in.
-int RemapModules(SmbusBus& bus, std::string* log);
+int RemapModules(SmbusBus& bus, std::string* log, bool* incomplete = nullptr);
 
 } // namespace ene

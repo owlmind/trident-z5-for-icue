@@ -43,8 +43,9 @@ constexpr const wchar_t* kServiceName = L"TridentZ5ForIcue";
 // would fight over direct mode and each other's cached state.
 constexpr const wchar_t* kWriterMarker = L"Global\\TridentZ5ForIcue.Writer";
 
-// Without DIMMs after the start-up scan (bus busy, PawnIO not ready yet),
-// scan again this often, this many times; again after each resume.
+// Without DIMMs after the start-up scan, or with a scan that may have missed
+// some (bus busy, PawnIO not ready yet), scan again this often, this many
+// times; again after each resume.
 constexpr ULONGLONG kRescanMs = 10000;
 constexpr int kMaxRescans = 6;
 // After resume, give the chipset and the modules a moment before writing.
@@ -112,16 +113,41 @@ SECURITY_ATTRIBUTES* PipeSecurity()
     return &sa;
 }
 
-// Pipes with a connected client; RunServer disconnects them at stop, which
-// fails their pending ReadFile.
+// Pipes with a connected client, so their blocked ReadFile can be cancelled.
 std::mutex g_pipesMutex;
 std::set<HANDLE> g_pipes;
 int g_clientCount = 0;   // guarded by g_pipesMutex
+// Raised to make every connected client reconnect (the DIMM list changed).
+std::atomic<unsigned> g_dropGeneration{0};
+
+// Cancels the ReadFile each client thread is blocked in. The pipes are
+// synchronous handles: DisconnectNamedPipe from here would queue behind
+// that read and block until the client sends something, which hung the
+// service stop while iCUE was connected.
+void CancelClientReads()
+{
+    std::lock_guard<std::mutex> lock(g_pipesMutex);
+    for (HANDLE p : g_pipes)
+        CancelIoEx(p, nullptr);
+}
+
+// The plugin lists the DIMMs once per connection and addresses them by
+// index: after the list changed, end the connections so it asks again.
+void DropClients()
+{
+    ++g_dropGeneration;
+    CancelClientReads();
+}
 
 void ServeClient(HANDLE pipe, DimmService& svc)
 {
     std::vector<uint8_t> buf(proto::kMaxMessage);
+    const unsigned generation = g_dropGeneration;
     for (;;) {
+        // A cancel that arrived while a request was being handled missed
+        // the read; these flags catch it before the next one.
+        if (g_stopping || generation != g_dropGeneration)
+            break;
         DWORD got = 0;
         if (!ReadFile(pipe, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr))
             break;   // disconnected, message too long, or cancelled at stop
@@ -157,6 +183,14 @@ void ServeClient(HANDLE pipe, DimmService& svc)
     }
 }
 
+std::vector<std::string> DimmIds(const DimmService& svc)
+{
+    std::vector<std::string> ids;
+    for (const proto::DimmInfo& d : svc.Dimms())
+        ids.push_back(d.id);
+    return ids;
+}
+
 // Writes pending frames every frameMs; also handles suspend/resume and
 // scans again while no DIMM has been found.
 void WriterLoop(DimmService& svc, int frameMs)
@@ -177,10 +211,16 @@ void WriterLoop(DimmService& svc, int frameMs)
             resyncAt = 0;
             Log("resumed: %s", svc.Resync().c_str());
         }
-        if (now >= nextRescan && rescans < kMaxRescans && svc.Dimms().empty()) {
+        if (now >= nextRescan && rescans < kMaxRescans && (svc.Dimms().empty() || svc.ScanIncomplete())) {
             ++rescans;
             nextRescan = now + kRescanMs;
-            Log("no DIMMs yet, scan %d of %d:\n%s", rescans, kMaxRescans, svc.Scan().c_str());
+            const std::vector<std::string> before = DimmIds(svc);
+            Log("%s, scan %d of %d:\n%s", before.empty() ? "no DIMMs yet" : "last scan was incomplete", rescans,
+                kMaxRescans, svc.Scan().c_str());
+            if (!before.empty() && DimmIds(svc) != before) {
+                Log("DIMM list changed, reconnecting clients");
+                DropClients();
+            }
         }
         svc.Flush();
     }
@@ -238,13 +278,15 @@ void RunServer(DimmService& svc, int frameMs)
                            done});
     }
 
-    {
-        std::lock_guard<std::mutex> lock(g_pipesMutex);
-        for (HANDLE p : g_pipes)
-            DisconnectNamedPipe(p);
-    }
-    for (ClientThread& c : clients)
+    // Each client thread leaves once its read is cancelled or it sees
+    // g_stopping; repeat the cancel for a thread that was between the two.
+    for (ClientThread& c : clients) {
+        while (!*c.done) {
+            CancelClientReads();
+            Sleep(20);
+        }
         c.thread.join();
+    }
     writer.join();
     svc.ReleaseAll();
 }

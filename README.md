@@ -4,9 +4,10 @@ Control the RGB lighting of **G.SKILL Trident Z5 RGB** (DDR5) memory from
 **CORSAIR iCUE 5**, as regular iCUE devices (effects, Lighting Link,
 Murals), without G.SKILL's software or OpenRGB running.
 
-> **Status: 0.1.7, tested on one PC** (2× Trident Z5 RGB, AMD board with
-> PIIX4 SMBus, iCUE 5): lighting layers, per-LED and per-stick control,
-> Murals. Unofficial; not
+> **Status: 0.1.9. Version 0.1.7 was tested on one PC** (2× Trident Z5 RGB,
+> AMD board with PIIX4 SMBus, iCUE 5): lighting layers, per-LED and
+> per-stick control, Murals. The reliability changes of 0.1.8 and 0.1.9 have
+> not been run on hardware yet. Unofficial; not
 > affiliated with Corsair or G.SKILL. It uses an undocumented iCUE
 > interface and writes to the memory modules' RGB controller over SMBus.
 > Read [docs/research.md](docs/research.md) section 3 (Safety) first.
