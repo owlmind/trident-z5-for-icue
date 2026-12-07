@@ -41,9 +41,16 @@ namespace {
 struct Settings {
     int32_t apiVersion = 0x69;   // as Corsair's ASUS plugin and msi-gpu-for-icue
     uint32_t features = cue_abi::FeatureDetachedMode;
-    int32_t deviceType = 3;      // confirmed on Trident Z5 RGB + iCUE 5: full lighting layers, turns off correctly (4 = GPU only works under Murals)
-    int32_t ledGroup = 3;        // GPU zones; group 2 (motherboard zones) broke lighting on hardware; see led_mapping.h
-    int32_t ledBase = 1;         // first index within the group
+    // Keyboard type with "custom key" LED ids (as CUEORGBPlugin does) gives
+    // lighting layers and per-LED selection on iCUE 5 (tested on Trident Z5).
+    // Type 3 + group 3: colours and on/off only. Type 4: Murals only.
+    int32_t deviceType = 1;
+    int32_t ledGroup = 0;        // keyboard ids; see led_mapping.h
+    int32_t ledBase = 267;       // first id of the host's group-0 range (267..368)
+    // Each DIMM gets its own ids: with identical ids iCUE applied a layer or
+    // LED selection made on one stick to every stick. 12 per DIMM fits 8
+    // DIMMs of up to 10 LEDs in 267..368.
+    int32_t perDimmOffset = 12;
     int frameMs = 33;
 };
 
@@ -56,6 +63,7 @@ const Settings& GetSettings()
         v.deviceType = winutil::IniInt(ini, L"plugin", L"DeviceType", v.deviceType, 1, 64);
         v.ledGroup = winutil::IniInt(ini, L"plugin", L"LedGroup", v.ledGroup, 0, 255);
         v.ledBase = winutil::IniInt(ini, L"plugin", L"LedBase", v.ledBase, 1, 0xFFF0);
+        v.perDimmOffset = winutil::IniInt(ini, L"plugin", L"PerDimmOffset", v.perDimmOffset, 0, 1000);
         v.frameMs = winutil::IniInt(ini, L"plugin", L"FrameMs", v.frameMs, 15, 1000);
         return v;
     }();
@@ -118,7 +126,8 @@ std::wstring PluginDir()
 
 led::Layout LayoutFor(const proto::DimmInfo& d)
 {
-    return {GetSettings().ledGroup, d.ledCount, GetSettings().ledBase};
+    const Settings& s = GetSettings();
+    return {s.ledGroup, d.ledCount, s.ledBase + d.index * s.perDimmOffset};
 }
 
 Dimm* Find(const char* id)
@@ -382,8 +391,8 @@ __declspec(dllexport) uint32_t CorsairPluginGetFeatures()
 __declspec(dllexport) cue_abi::Instance* CorsairPluginGetInstance()
 {
     return Guarded("getInstance", static_cast<cue_abi::Instance*>(nullptr), [] {
-        Log("getInstance (api 0x%X, type %d, led group %d, base %d)", GetSettings().apiVersion,
-            GetSettings().deviceType, GetSettings().ledGroup, GetSettings().ledBase);
+        Log("getInstance (api 0x%X, type %d, led group %d, base %d, per-DIMM offset %d)", GetSettings().apiVersion,
+            GetSettings().deviceType, GetSettings().ledGroup, GetSettings().ledBase, GetSettings().perDimmOffset);
         auto* inst = new cue_abi::Instance{};
         inst->getDeviceInfo = GetDeviceInfo;
         inst->setLedsColors = SetLedsColors;

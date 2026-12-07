@@ -33,9 +33,19 @@ def dimm(scale=1.0, lit=True):
         if 560 <= x <= 590:
             continue   # key notch
         d.rectangle([s(x, 262), s(x + 10, 285)], fill=(200, 160, 60, 255))
-    # Diffuser (light bar).
-    bar_fill = (225, 228, 235, 255) if lit else (140, 142, 150, 255)
-    d.rectangle([s(*BAR[:2]), s(*BAR[2:])], fill=bar_fill)
+    # Diffuser (light bar), split into the 8 LED cells iCUE overlays, drawn
+    # mid-grey with a light outline so the clickable cells are easy to see.
+    d.rectangle([s(*BAR[:2]), s(*BAR[2:])], fill=(70, 72, 80, 255))
+    if lit:
+        n = 8
+        step = (BAR[2] - BAR[0]) / n
+        for i in range(n):
+            x0 = BAR[0] + int(step * i) + (3 if i > 0 else 0)
+            x1 = BAR[0] + int(step * (i + 1)) - (3 if i + 1 < n else 0)
+            d.rectangle([s(x0, BAR[1]), s(x1, BAR[3])], fill=(120, 124, 135, 255),
+                        outline=(235, 238, 245, 255), width=max(1, int(4 * scale)))
+    else:
+        d.rectangle([s(*BAR[:2]), s(*BAR[2:])], fill=(140, 142, 150, 255))
     return im
 
 

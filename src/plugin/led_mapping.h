@@ -9,9 +9,10 @@
 //   group 0: keyboard keys (CPLK_*)       group 1: mouse zones 1..10 (CPLM_*)
 //   group 2: motherboard zones 1..100     group 3: GPU zones 1..50 (CPLGPU_*)
 // (the translation table's group 0 only covers indices 267..368).
-// There is no DRAM group. Tested on Trident Z5: DeviceType 3 + group 3 works
-// (on/off, colours); DeviceType 3 + group 2 did not. Group, first index and
-// device type are settings in plugin.ini for further experiments.
+// There is no DRAM group. Tested on Trident Z5 + iCUE 5:
+//   type 4 + group 3: Murals only        type 3 + group 3: colours, on/off
+//   type 3 + group 2: broken             type 1 + group 0 from 267: layers, per-LED
+// Group, first index, per-DIMM offset and device type are plugin.ini settings.
 #pragma once
 
 #include "../common/protocol.h"

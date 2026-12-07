@@ -34,7 +34,10 @@ Items marked **(guess)** are not verified on real hardware yet.
   outside Murals; type 4 (GPU) only worked under Murals. The id table in
   iCUEDevicePluginHost.exe has groups 0 keyboard, 1 mouse (10), 2 motherboard
   (100), 3 GPU (50) and no DRAM group. Type 3 + group 2 broke lighting on
-  hardware, so 0.1.6 is back to type 3 + group 3. Per-LED layers: open.
+  hardware, so 0.1.6 went back to type 3 + group 3.
+  Keyboard type 1 with group 0 ids from 267 (like CUEORGBPlugin) gave lighting
+  layers and per-LED selection; with identical ids on both DIMMs iCUE applied
+  edits to both, so 0.1.7 gives each DIMM its own 12-id block (default).
 - Risk: Corsair can change this interface in any iCUE update.
 
 ## 2. Memory side: ENE SMBus controller
