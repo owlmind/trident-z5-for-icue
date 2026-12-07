@@ -5,6 +5,22 @@ project(trident_z5_for_icue CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Compiler settings first: CMAKE_MSVC_RUNTIME_LIBRARY and add_compile_options
+# only apply to targets created after them, and tz5_core is linked into
+# tz5svc, so it must use the same (static) MSVC runtime.
+if(WIN32)
+    if(MSVC)
+        add_compile_options(/W4 /permissive- /utf-8)
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")   # no VC++ redist needed
+        add_compile_definitions(_CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+    else()   # MinGW, used for cross-compile checks
+        add_compile_options(-Wall -Wextra)
+        add_link_options(-static -static-libgcc -static-libstdc++)
+        add_compile_definitions(UNICODE _UNICODE)
+    endif()
+    add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
+endif()
+
 # Platform-independent core, covered by tz5_tests on any OS.
 add_library(tz5_core STATIC
     src/common/protocol.cpp
@@ -19,17 +35,6 @@ enable_testing()
 add_test(NAME tz5_tests COMMAND tz5_tests)
 
 if(WIN32)
-    if(MSVC)
-        add_compile_options(/W4 /permissive- /utf-8)
-        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")   # no VC++ redist needed
-        add_compile_definitions(_CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
-    else()   # MinGW, used for cross-compile checks
-        add_compile_options(-Wall -Wextra)
-        add_link_options(-static -static-libgcc -static-libstdc++)
-        add_compile_definitions(UNICODE _UNICODE)
-    endif()
-    add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)
-
     add_library(tz5_win STATIC src/common/winutil.cpp)
     target_link_libraries(tz5_win PUBLIC shell32 ole32)
 
