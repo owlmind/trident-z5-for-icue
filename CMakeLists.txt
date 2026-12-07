@@ -28,8 +28,9 @@ add_library(tz5_core STATIC
     src/service/dimm_service.cpp)
 target_include_directories(tz5_core PUBLIC src)
 
+find_package(Threads REQUIRED)
 add_executable(tz5_tests tests/test_main.cpp)
-target_link_libraries(tz5_tests PRIVATE tz5_core)
+target_link_libraries(tz5_tests PRIVATE tz5_core Threads::Threads)
 enable_testing()
 add_test(NAME tz5_tests COMMAND tz5_tests)
 

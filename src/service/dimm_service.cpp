@@ -15,10 +15,17 @@ DimmService::~DimmService()
     ReleaseAll();
 }
 
+void DimmService::Log(const std::string& m) const
+{
+    if (log_)
+        log_(m);
+}
+
 std::string DimmService::Scan()
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    dimms_.clear();
+    std::lock_guard<std::mutex> io(io_);
+    ReleaseLocked();   // a rescan must not leave modules in direct mode
+    std::vector<Dimm> found;
     std::string report;
     char buf[160];
 
@@ -36,7 +43,7 @@ std::string DimmService::Scan()
         }
 
         for (uint8_t addr : ene::kDramAddresses) {
-            if (dimms_.size() >= proto::kMaxDimms)
+            if (found.size() >= proto::kMaxDimms)
                 break;
             if (!ene::Probe(bus, addr))
                 continue;
@@ -49,24 +56,27 @@ std::string DimmService::Scan()
                 continue;
 
             Dimm d;
-            d.info.index = static_cast<uint8_t>(dimms_.size());
+            d.info.index = static_cast<uint8_t>(found.size());
             d.info.ledCount = static_cast<uint8_t>(ctl->LedCount());
             std::snprintf(buf, sizeof(buf), "GSKILL_TZ5_%s_%02X", nb.tag.c_str(), addr);
             d.info.id = buf;
             std::snprintf(buf, sizeof(buf), "%s (DIMM %u)", options_.nameFormat.c_str(),
-                          static_cast<unsigned>(dimms_.size() + 1));
+                          static_cast<unsigned>(found.size() + 1));
             d.info.name = buf;
             d.info.firmware = ctl->Firmware();
             d.bus = &bus;
             d.ctl = std::move(ctl);
             d.pending.assign(d.info.ledCount, ene::Rgb{});
-            dimms_.push_back(std::move(d));
+            found.push_back(std::move(d));
         }
         report += "\n";
     }
-    std::snprintf(buf, sizeof(buf), "%zu DIMM controller(s) usable, writes %s", dimms_.size(),
+    std::snprintf(buf, sizeof(buf), "%zu DIMM controller(s) usable, writes %s", found.size(),
                   options_.enableWrites ? "ENABLED" : "disabled (dry run)");
     report += buf;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    dimms_ = std::move(found);
     return report;
 }
 
@@ -74,6 +84,7 @@ std::vector<proto::DimmInfo> DimmService::Dimms() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<proto::DimmInfo> out;
+    out.reserve(dimms_.size());
     for (const Dimm& d : dimms_)
         out.push_back(d.info);
     return out;
@@ -129,34 +140,135 @@ proto::Message DimmService::Handle(const proto::Message& req)
     }
 }
 
-void DimmService::Flush()
+void DimmService::SetDirty(Dimm& d)
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    d.dirty = true;
+}
+
+void DimmService::Flush()
+{
     if (!options_.enableWrites)
         return;
+    std::lock_guard<std::mutex> io(io_);
     for (Dimm& d : dimms_) {
-        if (!d.dirty)
-            continue;
-        d.dirty = false;
-        if (d.everWritten && d.pending == d.written)
-            continue;   // nothing changed, keep the bus quiet
-        if (!d.ctl->IsDirect())
-            d.ctl->SetDirect(true);
-        d.ctl->SetColorsDirect(d.pending);
-        if (!d.everWritten && log_)
-            log_("first colour write to " + d.info.id);
-        d.written = d.pending;
-        d.everWritten = true;
+        if (d.lost)
+            RetryLost(d);
+        else
+            WriteFrame(d);
     }
+}
+
+void DimmService::WriteFrame(Dimm& d)
+{
+    std::vector<ene::Rgb> frame;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!d.dirty)
+            return;
+        d.dirty = false;
+        frame = d.pending;
+    }
+    const bool incremental = d.everWritten && d.ctl->IsDirect();
+    if (incremental && frame == d.written)
+        return;   // nothing changed, keep the bus quiet
+
+    bool ok = (d.ctl->IsDirect() || d.ctl->SetDirect(true)) &&
+              d.ctl->SetColorsDirect(frame, incremental ? &d.written : nullptr);
+    if (ok) {
+        if (!d.everWritten && d.failures == 0)
+            Log("first colour write to " + d.info.id);
+        if (d.failures > 0)
+            Log(d.info.id + ": colour writes work again");
+        d.written = std::move(frame);
+        d.everWritten = true;
+        d.failures = 0;
+        return;
+    }
+
+    // Some LEDs may show the new frame and some the old one: rewrite all of
+    // them, and switch direct mode on again, on the next attempt.
+    d.everWritten = false;
+    d.ctl->ForgetState();
+    SetDirty(d);
+    if (++d.failures == 1)
+        Log(d.info.id + ": colour write failed (bus error), retrying");
+    if (d.failures >= kMaxFailures) {
+        d.lost = true;
+        d.retryIn = kRetryFlushes;
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "%s: %d colour writes failed in a row; pausing writes, checking again every %d frames",
+                      d.info.id.c_str(), d.failures, kRetryFlushes);
+        Log(buf);
+    }
+}
+
+void DimmService::RetryLost(Dimm& d)
+{
+    if (--d.retryIn > 0)
+        return;
+    d.retryIn = kRetryFlushes;
+    if (!ene::Probe(*d.bus, d.ctl->Address()))
+        return;
+    Log(d.info.id + ": answers again, resuming writes");
+    d.lost = false;
+    d.failures = 0;
+    d.everWritten = false;
+    d.ctl->ForgetState();
+    SetDirty(d);   // write the latest frame
 }
 
 void DimmService::ReleaseAll()
 {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::lock_guard<std::mutex> io(io_);
+    ReleaseLocked();
+}
+
+void DimmService::ReleaseLocked()
+{
     for (Dimm& d : dimms_) {
-        d.dirty = false;
-        if (options_.enableWrites && d.ctl && d.ctl->IsDirect())
-            d.ctl->SetDirect(false);   // back to the module's own (saved) effect
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            d.dirty = false;
+        }
+        if (options_.enableWrites && d.ctl && d.ctl->IsDirect() && !d.lost) {
+            // Back to the module's own (saved) effect.
+            if (!d.ctl->SetDirect(false))
+                Log(d.info.id + ": could not hand the module back to its own effect (bus error)");
+        }
         d.everWritten = false;
     }
+}
+
+std::string DimmService::Resync()
+{
+    std::lock_guard<std::mutex> io(io_);
+    std::string report;
+    if (options_.allowRemap && options_.enableWrites) {
+        for (NamedBus& nb : buses_) {
+            std::string log;
+            int n = ene::RemapModules(*nb.bus, &log);
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "bus %s: remap %d module(s) ", nb.tag.c_str(), n);
+            report += buf + log;
+        }
+    }
+    int driven = 0;
+    for (Dimm& d : dimms_) {
+        const bool wasDriven = d.everWritten || d.lost;
+        if (d.ctl)
+            d.ctl->ForgetState();
+        d.everWritten = false;
+        d.failures = 0;
+        d.lost = false;
+        if (wasDriven) {
+            SetDirty(d);
+            ++driven;
+        }
+    }
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "%d of %zu DIMM(s) will get direct mode and their last frame again", driven,
+                  dimms_.size());
+    report += buf;
+    return report;
 }

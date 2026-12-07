@@ -9,12 +9,12 @@
 
 namespace ene {
 
-const uint8_t kDramAddresses[16] = {0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77,
-                                    0x4F, 0x66, 0x67, 0x39, 0x3A, 0x3B, 0x3C, 0x3D};
+const uint8_t kDramAddresses[kDramAddressCount] = {0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77,
+                                                   0x66, 0x67, 0x39, 0x3A, 0x3B, 0x3C, 0x3D};
 
 namespace {
 
-// Largest SMBus block OpenRGB uses for ENE colour writes.
+// Largest SMBus block OpenRGB uses for ENE colour writes: one LED (R, B, G).
 constexpr uint8_t kMaxBlock = 3;
 
 int MaxLeds(Generation gen)
@@ -27,6 +27,11 @@ int MaxLeds(Generation gen)
 }
 
 } // namespace
+
+bool IsReservedAddress(uint8_t addr)
+{
+    return (addr >= 0x30 && addr <= 0x37) || (addr >= 0x48 && addr <= 0x57);
+}
 
 Generation GenerationFor(const std::string& firmware)
 {
@@ -42,6 +47,8 @@ Generation GenerationFor(const std::string& firmware)
 
 bool Probe(SmbusBus& bus, uint8_t addr)
 {
+    if (IsReservedAddress(addr))
+        return false;
     int res = bus.ReadByte(addr);
     if (res < 0)
         res = bus.ReadByteData(addr, 0x00);
@@ -56,54 +63,86 @@ bool Probe(SmbusBus& bus, uint8_t addr)
 
 Controller::Controller(SmbusBus& bus, uint8_t addr) : bus_(bus), addr_(addr) {}
 
-void Controller::SetPointer(uint16_t reg)
+bool Controller::SetPointer(uint16_t reg)
 {
+    if (IsReservedAddress(addr_))
+        return false;   // never send a register pointer to SPD or PMIC
     // ENE takes the register address big-endian in an SMBus word write to
     // command 0x00; SMBus words go out little-endian, hence the swap.
-    bus_.WriteWordData(addr_, 0x00, static_cast<uint16_t>(((reg << 8) & 0xFF00) | ((reg >> 8) & 0x00FF)));
+    return bus_.WriteWordData(addr_, 0x00, static_cast<uint16_t>(((reg << 8) & 0xFF00) | ((reg >> 8) & 0x00FF))) >= 0;
 }
 
-uint8_t Controller::ReadReg(uint16_t reg)
+int Controller::ReadReg(uint16_t reg)
 {
-    SetPointer(reg);
-    int v = bus_.ReadByteData(addr_, 0x81);
-    return static_cast<uint8_t>(v < 0 ? 0 : v);
+    SmbusLock lock(bus_);
+    if (!lock.Held() || !SetPointer(reg))
+        return -1;
+    return bus_.ReadByteData(addr_, 0x81);
 }
 
-void Controller::WriteReg(uint16_t reg, uint8_t val)
+bool Controller::ReadRegs(uint16_t reg, uint8_t* out, int count)
 {
-    SetPointer(reg);
-    bus_.WriteByteData(addr_, 0x01, val);
-}
-
-void Controller::WriteRegBlock(uint16_t reg, const uint8_t* data, uint8_t len)
-{
-    SetPointer(reg);
-    if (bus_.WriteBlockData(addr_, 0x03, len, data) < 0) {
-        // Same fallback as OpenRGB: byte writes auto-increment the pointer.
-        for (uint8_t i = 0; i < len; ++i)
-            bus_.WriteByteData(addr_, 0x01, data[i]);
+    for (int i = 0; i < count; ++i) {
+        int v = ReadReg(static_cast<uint16_t>(reg + i));
+        if (v < 0)
+            return false;
+        out[i] = static_cast<uint8_t>(v);
     }
+    return true;
+}
+
+bool Controller::WriteReg(uint16_t reg, uint8_t val)
+{
+    SmbusLock lock(bus_);
+    if (!lock.Held() || !SetPointer(reg))
+        return false;
+    return bus_.WriteByteData(addr_, 0x01, val) >= 0;
+}
+
+bool Controller::WriteRegBlock(uint16_t reg, const uint8_t* data, uint8_t len)
+{
+    SmbusLock lock(bus_);
+    if (!lock.Held() || !SetPointer(reg))
+        return false;
+    if (bus_.WriteBlockData(addr_, 0x03, len, data) >= 0)
+        return true;
+    // Same fallback as OpenRGB: byte writes, which auto-increment the
+    // pointer. Select the register again first: a block write that failed
+    // part-way may have moved the pointer already.
+    if (!SetPointer(reg))
+        return false;
+    for (uint8_t i = 0; i < len; ++i) {
+        if (bus_.WriteByteData(addr_, 0x01, data[i]) < 0)
+            return false;
+    }
+    return true;
 }
 
 bool Controller::Identify(bool allowUnknownFirmware, std::string* why)
 {
-    char micron[17] = {};
-    for (int i = 0; i < 16; ++i)
-        micron[i] = static_cast<char>(ReadReg(static_cast<uint16_t>(kRegMicronCheck + i)));
-    if (std::strcmp(micron, "Micron") == 0) {
+    char buf[96];
+    uint8_t micron[17] = {};
+    if (!ReadRegs(kRegMicronCheck, micron, 16)) {
+        if (why) *why = "read error";
+        return false;
+    }
+    if (std::strcmp(reinterpret_cast<const char*>(micron), "Micron") == 0) {
         if (why) *why = "Micron controller, not supported";
         return false;
     }
 
-    char name[17] = {};
-    for (int i = 0; i < 16; ++i)
-        name[i] = static_cast<char>(ReadReg(static_cast<uint16_t>(kRegDeviceName + i)));
+    uint8_t name[17] = {};
+    if (!ReadRegs(kRegDeviceName, name, 16)) {
+        if (why) *why = "read error (firmware string)";
+        return false;
+    }
     name[15] = '\0';
-    firmware_ = name;
+    firmware_ = reinterpret_cast<const char*>(name);
 
-    for (int i = 0; i < 64; ++i)
-        config_[i] = ReadReg(static_cast<uint16_t>(kRegConfigTable + i));
+    if (!ReadRegs(kRegConfigTable, config_, static_cast<int>(sizeof(config_)))) {
+        if (why) *why = "read error (config table)";
+        return false;
+    }
     const int reported = config_[kConfigLedCount];
 
     gen_ = GenerationFor(firmware_);
@@ -122,7 +161,6 @@ bool Controller::Identify(bool allowUnknownFirmware, std::string* why)
     }
     ledCount_ = reported > MaxLeds(gen_) ? MaxLeds(gen_) : reported;
     if (why) {
-        char buf[96];
         std::snprintf(buf, sizeof(buf), "firmware \"%s\", %d LED(s)%s", firmware_.c_str(), ledCount_,
                       ledCount_ != reported ? " (clamped)" : "");
         *why = buf;
@@ -130,57 +168,78 @@ bool Controller::Identify(bool allowUnknownFirmware, std::string* why)
     return true;
 }
 
-void Controller::SetDirect(bool direct)
+bool Controller::SetDirect(bool direct)
 {
-    WriteReg(kRegDirect, direct ? 1 : 0);
-    WriteReg(kRegApply, kApplyVal);
+    // Only remember the new mode once both writes went through; otherwise
+    // the next call sends it again.
+    if (!WriteReg(kRegDirect, direct ? 1 : 0) || !WriteReg(kRegApply, kApplyVal))
+        return false;
     direct_ = direct;
+    return true;
 }
 
-void Controller::SetColorsDirect(const std::vector<Rgb>& colors)
+bool Controller::SetColorsDirect(const std::vector<Rgb>& colors, const std::vector<Rgb>* previous)
 {
     if (ledCount_ <= 0 || static_cast<int>(colors.size()) != ledCount_)
-        return;
-    // The controller stores each LED as R, B, G.
-    std::vector<uint8_t> buf;
-    buf.reserve(colors.size() * 3);
-    for (const Rgb& c : colors) {
-        buf.push_back(c.r);
-        buf.push_back(c.b);
-        buf.push_back(c.g);
+        return false;
+    if (previous && previous->size() != colors.size())
+        previous = nullptr;
+    for (size_t i = 0; i < colors.size(); ++i) {
+        const Rgb& c = colors[i];
+        if (previous && (*previous)[i] == c)
+            continue;   // unchanged LED: keep the bus quiet
+        // The controller stores each LED as R, B, G.
+        const uint8_t rbg[kMaxBlock] = {c.r, c.b, c.g};
+        if (!WriteRegBlock(static_cast<uint16_t>(directReg_ + i * kMaxBlock), rbg, kMaxBlock))
+            return false;
     }
-    for (size_t sent = 0; sent < buf.size();) {
-        uint8_t n = static_cast<uint8_t>(buf.size() - sent > kMaxBlock ? kMaxBlock : buf.size() - sent);
-        WriteRegBlock(static_cast<uint16_t>(directReg_ + sent), &buf[sent], n);
-        sent += n;
-    }
+    return true;
 }
 
 int RemapModules(SmbusBus& bus, std::string* log)
 {
     int remapped = 0;
     int idx = -1;
-    const int count = static_cast<int>(sizeof(kDramAddresses));
+    char buf[80];
     for (uint8_t slot = 0; slot < 8; ++slot) {
+        // Hold the bus from "is 0x77 still taken / which address is free"
+        // to the two remap writes, so nobody else moves a module meanwhile.
+        SmbusLock lock(bus);
+        if (!lock.Held()) {
+            if (log) *log += "bus busy, remap stopped; ";
+            break;
+        }
         if (bus.ReadByte(kDefaultAddress) < 0)
             break;   // nothing left at 0x77
         int res;
         do {
             ++idx;
-            if (idx >= count)
+            if (idx >= kDramAddressCount)
                 break;
-            res = bus.ReadByte(kDramAddresses[idx]);
+            res = IsReservedAddress(kDramAddresses[idx]) ? 0 : bus.ReadByte(kDramAddresses[idx]);
         } while (res >= 0);
-        if (idx >= count)
+        if (idx >= kDramAddressCount)
             break;
 
+        const uint8_t target = kDramAddresses[idx];
         Controller at77(bus, kDefaultAddress);
-        at77.WriteReg(kRegSlotIndex, slot);
-        at77.WriteReg(kRegI2cAddress, static_cast<uint8_t>(kDramAddresses[idx] << 1));
+        if (!at77.WriteReg(kRegSlotIndex, slot) || !at77.WriteReg(kRegI2cAddress, static_cast<uint8_t>(target << 1))) {
+            if (log) {
+                std::snprintf(buf, sizeof(buf), "bus error remapping slot %u, remap stopped; ", slot);
+                *log += buf;
+            }
+            break;
+        }
+        if (bus.ReadByte(target) < 0) {
+            if (log) {
+                std::snprintf(buf, sizeof(buf), "slot %u did not answer at 0x%02X, remap stopped; ", slot, target);
+                *log += buf;
+            }
+            break;
+        }
         ++remapped;
         if (log) {
-            char buf[64];
-            std::snprintf(buf, sizeof(buf), "remapped slot %u to 0x%02X; ", slot, kDramAddresses[idx]);
+            std::snprintf(buf, sizeof(buf), "remapped slot %u to 0x%02X; ", slot, target);
             *log += buf;
         }
     }

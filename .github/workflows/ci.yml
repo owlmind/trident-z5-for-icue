@@ -29,6 +29,18 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+  linux-tsan:
+    name: Tests (Linux, TSan)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-Wall -Wextra -Werror -fsanitize=thread"
+      - name: Build
+        run: cmake --build build -j
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
   mingw-cross:
     name: Windows cross-compile (MinGW)
     runs-on: ubuntu-24.04

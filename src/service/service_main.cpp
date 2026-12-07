@@ -38,10 +38,24 @@ namespace {
 
 constexpr const wchar_t* kServiceName = L"TridentZ5ForIcue";
 
+// Kept open by the one tz5svc process that writes lighting (the service with
+// EnableWrites=1, --console with EnableWrites=1, or --demo). Two writers
+// would fight over direct mode and each other's cached state.
+constexpr const wchar_t* kWriterMarker = L"Global\\TridentZ5ForIcue.Writer";
+
+// Without DIMMs after the start-up scan (bus busy, PawnIO not ready yet),
+// scan again this often, this many times; again after each resume.
+constexpr ULONGLONG kRescanMs = 10000;
+constexpr int kMaxRescans = 6;
+// After resume, give the chipset and the modules a moment before writing.
+constexpr ULONGLONG kResumeSettleMs = 2000;
+
 SERVICE_STATUS_HANDLE g_statusHandle = nullptr;
 SERVICE_STATUS g_status = {};
 HANDLE g_stopEvent = nullptr;
 std::atomic<bool> g_stopping{false};
+std::atomic<bool> g_suspended{false};   // between PBT_APMSUSPEND and resume
+std::atomic<bool> g_resumed{false};     // set on resume, taken by the writer thread
 
 struct Config {
     ServiceOptions options;
@@ -58,6 +72,17 @@ Config LoadConfig()
     c.options.nameFormat = winutil::IniString(ini, L"service", L"DeviceName", "G.SKILL Trident Z5 RGB");
     c.frameMs = winutil::IniInt(ini, L"service", L"FrameMs", 33, 15, 1000);
     return c;
+}
+
+// Returns the marker handle, or nullptr if another tz5svc is writing.
+HANDLE ClaimWriterRole()
+{
+    HANDLE h = CreateMutexW(nullptr, FALSE, kWriterMarker);
+    if (h && GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(h);
+        return nullptr;
+    }
+    return h;   // nullptr too if it exists but we may not open it
 }
 
 std::unique_ptr<DimmService> CreateService(const ServiceOptions& options)
@@ -91,6 +116,7 @@ SECURITY_ATTRIBUTES* PipeSecurity()
 // fails their pending ReadFile.
 std::mutex g_pipesMutex;
 std::set<HANDLE> g_pipes;
+int g_clientCount = 0;   // guarded by g_pipesMutex
 
 void ServeClient(HANDLE pipe, DimmService& svc)
 {
@@ -112,28 +138,76 @@ void ServeClient(HANDLE pipe, DimmService& svc)
         if (!WriteFile(pipe, out.data(), static_cast<DWORD>(out.size()), &put, nullptr))
             break;
     }
-    // The plugin host went away (iCUE closed or crashed): give the modules
-    // their own effect back instead of freezing on the last frame.
-    svc.ReleaseAll();
+    bool last;
     {
         std::lock_guard<std::mutex> lock(g_pipesMutex);
         g_pipes.erase(pipe);
+        last = --g_clientCount == 0;
     }
     DisconnectNamedPipe(pipe);
     CloseHandle(pipe);
-    Log("client disconnected, DIMMs released");
+    // The plugin host went away (iCUE closed or crashed): give the modules
+    // their own effect back instead of freezing on the last frame. Not while
+    // another client is still connected.
+    if (last) {
+        svc.ReleaseAll();
+        Log("client disconnected, DIMMs released");
+    } else {
+        Log("client disconnected, another one is still connected");
+    }
 }
+
+// Writes pending frames every frameMs; also handles suspend/resume and
+// scans again while no DIMM has been found.
+void WriterLoop(DimmService& svc, int frameMs)
+{
+    ULONGLONG nextRescan = GetTickCount64() + kRescanMs;
+    int rescans = 0;
+    ULONGLONG resyncAt = 0;
+    while (WaitForSingleObject(g_stopEvent, static_cast<DWORD>(frameMs)) == WAIT_TIMEOUT) {
+        if (g_suspended)
+            continue;   // going to sleep: leave the bus alone
+        const ULONGLONG now = GetTickCount64();
+        if (g_resumed.exchange(false)) {
+            resyncAt = now + kResumeSettleMs;
+            rescans = 0;
+            nextRescan = resyncAt;
+        }
+        if (resyncAt && now >= resyncAt) {
+            resyncAt = 0;
+            Log("resumed: %s", svc.Resync().c_str());
+        }
+        if (now >= nextRescan && rescans < kMaxRescans && svc.Dimms().empty()) {
+            ++rescans;
+            nextRescan = now + kRescanMs;
+            Log("no DIMMs yet, scan %d of %d:\n%s", rescans, kMaxRescans, svc.Scan().c_str());
+        }
+        svc.Flush();
+    }
+}
+
+struct ClientThread {
+    std::thread thread;
+    std::shared_ptr<std::atomic<bool>> done;
+};
 
 void RunServer(DimmService& svc, int frameMs)
 {
-    std::thread writer([&] {
-        while (WaitForSingleObject(g_stopEvent, static_cast<DWORD>(frameMs)) == WAIT_TIMEOUT)
-            svc.Flush();
-    });
+    std::thread writer(WriterLoop, std::ref(svc), frameMs);
 
-    std::vector<std::thread> clients;
+    std::vector<ClientThread> clients;
     bool first = true;
     while (!g_stopping) {
+        // Join the threads of clients that have gone.
+        for (auto it = clients.begin(); it != clients.end();) {
+            if (*it->done) {
+                it->thread.join();
+                it = clients.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
         DWORD mode = PIPE_ACCESS_DUPLEX | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0);
         HANDLE pipe = CreateNamedPipeA(proto::kPipeName, mode,
                                        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
@@ -154,8 +228,14 @@ void RunServer(DimmService& svc, int frameMs)
         {
             std::lock_guard<std::mutex> lock(g_pipesMutex);
             g_pipes.insert(pipe);
+            ++g_clientCount;
         }
-        clients.emplace_back(ServeClient, pipe, std::ref(svc));
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        clients.push_back({std::thread([pipe, &svc, done] {
+                               ServeClient(pipe, svc);
+                               *done = true;
+                           }),
+                           done});
     }
 
     {
@@ -163,8 +243,8 @@ void RunServer(DimmService& svc, int frameMs)
         for (HANDLE p : g_pipes)
             DisconnectNamedPipe(p);
     }
-    for (std::thread& t : clients)
-        t.join();
+    for (ClientThread& c : clients)
+        c.thread.join();
     writer.join();
     svc.ReleaseAll();
 }
@@ -191,18 +271,28 @@ void SetState(DWORD state, DWORD exitCode = NO_ERROR)
     g_status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
     g_status.dwCurrentState = state;
     g_status.dwWin32ExitCode = exitCode;
-    g_status.dwControlsAccepted = state == SERVICE_RUNNING ? SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN : 0;
+    g_status.dwControlsAccepted =
+        state == SERVICE_RUNNING ? SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_POWEREVENT : 0;
     g_status.dwWaitHint = state == SERVICE_RUNNING ? 0 : 5000;
     SetServiceStatus(g_statusHandle, &g_status);
 }
 
-DWORD WINAPI ControlHandler(DWORD control, DWORD, LPVOID, LPVOID)
+DWORD WINAPI ControlHandler(DWORD control, DWORD eventType, LPVOID, LPVOID)
 {
     switch (control) {
     case SERVICE_CONTROL_STOP:
     case SERVICE_CONTROL_SHUTDOWN:
         SetState(SERVICE_STOP_PENDING);
         RequestStop();
+        return NO_ERROR;
+    case SERVICE_CONTROL_POWEREVENT:
+        // No bus I/O here: the writer thread acts on these flags.
+        if (eventType == PBT_APMSUSPEND) {
+            g_suspended = true;
+        } else if (eventType == PBT_APMRESUMEAUTOMATIC || eventType == PBT_APMRESUMESUSPEND) {
+            g_suspended = false;
+            g_resumed = true;
+        }
         return NO_ERROR;
     case SERVICE_CONTROL_INTERROGATE:
         return NO_ERROR;
@@ -221,12 +311,26 @@ void WINAPI ServiceMain(DWORD, LPWSTR*)
     Log("tz5svc %s starting", TZ5_VERSION_STRING);
 
     Config cfg = LoadConfig();
+    HANDLE writer = nullptr;
+    if (cfg.options.enableWrites && !(writer = ClaimWriterRole())) {
+        Log("another tz5svc (--console or --demo) is writing to the DIMMs; running as a dry run");
+        cfg.options.enableWrites = false;
+    }
     auto svc = CreateService(cfg.options);
     SetState(SERVICE_RUNNING);
     RunServer(*svc, cfg.frameMs);
     svc.reset();
+    if (writer)
+        CloseHandle(writer);
     Log("tz5svc stopped");
     SetState(SERVICE_STOPPED);
+}
+
+int WriterBusy()
+{
+    std::printf("Another tz5svc is writing to the DIMMs (usually the TridentZ5ForIcue service with\n"
+                "EnableWrites=1). Stop it first:  Stop-Service TridentZ5ForIcue\n");
+    return 3;
 }
 
 BOOL WINAPI ConsoleCtrl(DWORD)
@@ -291,6 +395,9 @@ int wmain(int argc, wchar_t** argv)
             return Usage();
         ServiceOptions opt = cfg.options;
         opt.enableWrites = true;    // explicit command-line request
+        HANDLE writer = ClaimWriterRole();
+        if (!writer)
+            return WriterBusy();
         auto svc = CreateService(opt);
         for (const proto::DimmInfo& d : svc->Dimms()) {
             std::vector<proto::Color> colors(d.ledCount, proto::Color{color.r, color.g, color.b});
@@ -300,14 +407,22 @@ int wmain(int argc, wchar_t** argv)
         Log("demo colour %s on %zu DIMM(s) for 5 s", hex, svc->Dimms().size());
         Sleep(5000);
         svc->ReleaseAll();
+        svc.reset();
+        CloseHandle(writer);
         return 0;
     }
 
     if (cmd == L"--console") {
+        HANDLE writer = nullptr;
+        if (cfg.options.enableWrites && !(writer = ClaimWriterRole()))
+            return WriterBusy();
         SetConsoleCtrlHandler(ConsoleCtrl, TRUE);
         auto svc = CreateService(cfg.options);
         Log("serving %s, Ctrl+C to stop", proto::kPipeName);
         RunServer(*svc, cfg.frameMs);
+        svc.reset();
+        if (writer)
+            CloseHandle(writer);
         return 0;
     }
 

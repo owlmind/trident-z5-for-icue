@@ -38,10 +38,18 @@ enum Reg : uint16_t {
 constexpr uint8_t kApplyVal = 0x01;
 constexpr uint8_t kConfigLedCount = 0x02;
 
-// Addresses ENE DRAM controllers are mapped to (same list and order as
-// OpenRGB). 0x77 is the power-on default of every unmapped module.
-extern const uint8_t kDramAddresses[16];
+// Addresses ENE DRAM controllers are mapped to: OpenRGB's list and order,
+// without 0x4F (see IsReservedAddress). 0x77 is the power-on default of
+// every unmapped module.
+constexpr int kDramAddressCount = 15;
+extern const uint8_t kDramAddresses[kDramAddressCount];
 constexpr uint8_t kDefaultAddress = 0x77;
+
+// Addresses this driver never talks to, whatever answers there:
+//   0x30..0x37  DDR4 SPD page select / write protection
+//   0x48..0x4F  DDR5 PMIC (voltage regulator) of each DIMM
+//   0x50..0x57  SPD EEPROM (DDR4) or SPD hub (DDR5)
+bool IsReservedAddress(uint8_t addr);
 
 struct Rgb {
     uint8_t r = 0, g = 0, b = 0;
@@ -56,7 +64,7 @@ enum class Generation { Unknown, V1, V2 };
 Generation GenerationFor(const std::string& firmware);
 
 // Read-only presence test: the controller answers registers 0xA0..0xAF with
-// 0x00..0x0F. Uses SMBus reads only.
+// 0x00..0x0F. Uses SMBus reads only. Always false for reserved addresses.
 bool Probe(SmbusBus& bus, uint8_t addr);
 
 class Controller {
@@ -74,18 +82,27 @@ public:
     Generation Gen() const { return gen_; }
     int LedCount() const { return ledCount_; }
 
-    // Lighting writes. Identify() must have succeeded.
-    void SetDirect(bool direct);
-    void SetColorsDirect(const std::vector<Rgb>& colors);   // size() == LedCount()
+    // Lighting writes. Identify() must have succeeded. All return false on
+    // a bus error; the caller decides whether to retry.
+    bool SetDirect(bool direct);
+    // colors.size() == LedCount(). With `previous` (the colours last written
+    // successfully, same size), only the LEDs that differ are written.
+    bool SetColorsDirect(const std::vector<Rgb>& colors, const std::vector<Rgb>* previous = nullptr);
     bool IsDirect() const { return direct_; }
+    // The module may have lost its volatile state (sleep, hibernate, a bus
+    // reset): the next SetDirect(true) is sent even if we set it before.
+    void ForgetState() { direct_ = false; }
 
-    // Raw register access (also used by the remap).
-    uint8_t ReadReg(uint16_t reg);
-    void WriteReg(uint16_t reg, uint8_t val);
-    void WriteRegBlock(uint16_t reg, const uint8_t* data, uint8_t len);
+    // Raw register access (also used by the remap). Each call keeps the bus
+    // locked from the register-pointer write to the data access, and sends
+    // no data if the pointer write failed. ReadReg returns < 0 on error.
+    int ReadReg(uint16_t reg);
+    bool WriteReg(uint16_t reg, uint8_t val);
+    bool WriteRegBlock(uint16_t reg, const uint8_t* data, uint8_t len);
 
 private:
-    void SetPointer(uint16_t reg);
+    bool SetPointer(uint16_t reg);
+    bool ReadRegs(uint16_t reg, uint8_t* out, int count);
 
     SmbusBus& bus_;
     uint8_t addr_;
@@ -99,7 +116,8 @@ private:
 
 // Moves every module still sitting at 0x77 to its own address, like OpenRGB
 // does on each scan. Writes to the ENE controllers (volatile, not SPD).
-// Returns the number of modules remapped. Only call with explicit opt-in.
+// Stops at the first bus error or module that does not move. Returns the
+// number of modules remapped. Only call with explicit opt-in.
 int RemapModules(SmbusBus& bus, std::string* log);
 
 } // namespace ene

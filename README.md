@@ -35,7 +35,15 @@ and open questions: [docs/research.md](docs/research.md).
   rejected unless `AllowUnknownFirmware=1`.
 - Never saves to the controller's flash; when iCUE or the service stops,
   the DIMMs go back to their own stored effect.
-- Only ENE controller addresses are touched, never the SPD EEPROM/hub.
+- Only ENE controller addresses are touched. SPD EEPROM/hub (0x50–0x57),
+  DDR5 PMIC (0x48–0x4F) and DDR4 SPD page/protect (0x30–0x37) addresses are
+  blocked in the driver itself.
+- Every ENE register access holds the shared SMBus mutex from the
+  register-pointer write to the data access, so another program cannot
+  redirect it, and a failed pointer write sends no data.
+- A stick that stops answering gets no more writes; the service checks it
+  again every few seconds with reads only. After sleep or hibernate it puts
+  the sticks back in direct mode and rewrites the last frame.
 
 ## Install (Windows 10/11 x64, iCUE 5)
 
@@ -58,6 +66,9 @@ and open questions: [docs/research.md](docs/research.md).
    ```
    Set `EnableWrites=1` in `%ProgramData%\TridentZ5ForIcue\service.ini`,
    `Restart-Service TridentZ5ForIcue`, start iCUE.
+   (`--demo` refuses to run while the service itself writes, that is with
+   `EnableWrites=1`; `Stop-Service TridentZ5ForIcue` first. `--scan` is
+   always safe to run.)
 
 Logs: `%ProgramData%\TridentZ5ForIcue\service.log`,
 `%LOCALAPPDATA%\TridentZ5ForIcue\plugin.log`. Uninstall: `uninstall.ps1`.
