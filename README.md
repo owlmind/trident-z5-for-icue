@@ -92,6 +92,6 @@ scripts/package.sh build-win   # -> dist/TridentZ5ForIcue-<version>.zip
 
 1. ENE firmware string and LED count of Trident Z5 RGB (from `--scan`).
 2. Whether the modules are already at separate addresses or all at 0x77.
-3. Better iCUE `DeviceType` / LED group for memory than the GPU defaults.
+3. ~~iCUE `DeviceType` for memory~~: 3 confirmed on hardware (lighting layers, off works).
 
 License: GPL-2.0-or-later. See [THIRD_PARTY.md](THIRD_PARTY.md).

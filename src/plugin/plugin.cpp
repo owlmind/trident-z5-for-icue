@@ -41,7 +41,7 @@ namespace {
 struct Settings {
     int32_t apiVersion = 0x69;   // as Corsair's ASUS plugin and msi-gpu-for-icue
     uint32_t features = cue_abi::FeatureDetachedMode;
-    int32_t deviceType = 4;      // known to work (GPU); a DRAM value is not confirmed
+    int32_t deviceType = 3;      // confirmed on Trident Z5 RGB + iCUE 5: full lighting layers, turns off correctly (4 = GPU only works under Murals)
     int32_t ledGroup = 3;        // known to work (GPU zones); see led_mapping.h
     int frameMs = 33;
 };
