@@ -8,8 +8,10 @@
 // iCUEDevicePluginHost.exe. Read from iCUE 5 (Dec 2026):
 //   group 0: keyboard keys (CPLK_*)       group 1: mouse zones 1..10 (CPLM_*)
 //   group 2: motherboard zones 1..100     group 3: GPU zones 1..50 (CPLGPU_*)
-// There is no DRAM group. DIMMs are reported as a motherboard-type device
-// (DeviceType 3) with group 2 LEDs. Both are settings in plugin.ini.
+// (the translation table's group 0 only covers indices 267..368).
+// There is no DRAM group. Tested on Trident Z5: DeviceType 3 + group 3 works
+// (on/off, colours); DeviceType 3 + group 2 did not. Group, first index and
+// device type are settings in plugin.ini for further experiments.
 #pragma once
 
 #include "../common/protocol.h"
@@ -20,8 +22,9 @@
 namespace led {
 
 struct Layout {
-    int32_t group = 2;
+    int32_t group = 3;
     int32_t count = 0;
+    int32_t base = 1;   // index of the first LED within the group
 };
 
 // Same layout as cue_abi::LedColor.
@@ -32,14 +35,14 @@ struct InColor {
 
 inline int32_t IdFor(const Layout& l, int index)
 {
-    return (l.group << 16) | (index + 1);
+    return (l.group << 16) | (index + l.base);
 }
 
 inline int IndexFor(const Layout& l, int32_t ledId)
 {
     if ((ledId >> 16) != l.group)
         return -1;
-    int idx = (ledId & 0xFFFF) - 1;
+    int idx = (ledId & 0xFFFF) - l.base;
     return idx >= 0 && idx < l.count ? idx : -1;
 }
 

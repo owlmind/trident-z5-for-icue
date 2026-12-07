@@ -33,7 +33,8 @@ Items marked **(guess)** are not verified on real hardware yet.
   iCUE shows Corsair DRAM).** Confirmed on hardware (Dec 2026): `DeviceType=3` (motherboard) works
   outside Murals; type 4 (GPU) only worked under Murals. The id table in
   iCUEDevicePluginHost.exe has groups 0 keyboard, 1 mouse (10), 2 motherboard
-  (100), 3 GPU (50) and no DRAM group, so 0.1.5 uses group 2 with type 3.
+  (100), 3 GPU (50) and no DRAM group. Type 3 + group 2 broke lighting on
+  hardware, so 0.1.6 is back to type 3 + group 3. Per-LED layers: open.
 - Risk: Corsair can change this interface in any iCUE update.
 
 ## 2. Memory side: ENE SMBus controller

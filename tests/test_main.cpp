@@ -322,6 +322,14 @@ TEST(LedIdsRoundTrip)
     CHECK(led::IndexFor(layout, 0x40001) == -1);
 }
 
+TEST(LedBaseShiftsIds)
+{
+    led::Layout layout{0, 8, 267};
+    CHECK(led::IdFor(layout, 0) == 267);
+    CHECK(led::IndexFor(layout, 274) == 7);
+    CHECK(led::IndexFor(layout, 266) == -1);
+}
+
 TEST(LedColorsMapToIndices)
 {
     led::Layout layout{3, 3};
