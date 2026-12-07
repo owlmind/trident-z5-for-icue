@@ -45,13 +45,29 @@ int IniInt(const std::wstring& ini, const wchar_t* section, const wchar_t* key, 
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
+namespace {
+
+// Wide to ANSI code page, the encoding GetPrivateProfileStringA uses.
+std::string Ansi(const std::wstring& w)
+{
+    if (w.empty())
+        return {};
+    int n = WideCharToMultiByte(CP_ACP, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(static_cast<size_t>(n > 0 ? n : 0), '\0');
+    if (n > 0)
+        WideCharToMultiByte(CP_ACP, 0, w.c_str(), static_cast<int>(w.size()), &out[0], n, nullptr, nullptr);
+    return out;
+}
+
+} // namespace
+
 std::string IniString(const std::wstring& ini, const wchar_t* section, const wchar_t* key, const char* def)
 {
+    // Read as ANSI on purpose: the value goes to iCUE as a char* string,
+    // as before. Section, key and path are converted properly instead of
+    // being truncated character by character.
     char buf[128] = {};
-    std::wstring wsection(section), wkey(key);
-    std::string s(wsection.begin(), wsection.end()), k(wkey.begin(), wkey.end());
-    std::string path(ini.begin(), ini.end());   // ASCII paths only (ProgramData)
-    GetPrivateProfileStringA(s.c_str(), k.c_str(), def, buf, sizeof(buf), path.c_str());
+    GetPrivateProfileStringA(Ansi(section).c_str(), Ansi(key).c_str(), def, buf, sizeof(buf), Ansi(ini).c_str());
     return buf;
 }
 
